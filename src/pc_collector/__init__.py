@@ -9,6 +9,7 @@ from .protocol import (
     decode_frame,
     verify_crc,
 )
+from .ws_server import SharedState, WSServer
 
 __all__ = [
     "MAGIC",
@@ -20,4 +21,6 @@ __all__ = [
     "encode_frame",
     "decode_frame",
     "verify_crc",
+    "SharedState",
+    "WSServer",
 ]
