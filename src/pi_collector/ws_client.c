@@ -3,6 +3,9 @@
 #include <string.h>
 #include <signal.h>
 #include <unistd.h>
+#include <netdb.h>
+#include <sys/ioctl.h>
+#include <arpa/inet.h>
 #include <libwebsockets.h>
 #include <time.h>
 #include "config.h"
@@ -70,24 +73,24 @@ static void parse_ws_url(const char *url, char *host, int *port, char *path)
 
     if (colon) {
         int hlen = (int)(colon - p);
-        if (hlen >= LWS_NI_MAX_NAME) hlen = LWS_NI_MAX_NAME - 1;
+        if (hlen >= NI_MAXHOST) hlen = NI_MAXHOST - 1;
         memcpy(host, p, (size_t)hlen);
         host[hlen] = '\0';
         *port = atoi(colon + 1);
     } else {
         int hlen = slash ? (int)(slash - p) : (int)strlen(p);
-        if (hlen >= LWS_NI_MAX_NAME) hlen = LWS_NI_MAX_NAME - 1;
+        if (hlen >= NI_MAXHOST) hlen = NI_MAXHOST - 1;
         memcpy(host, p, (size_t)hlen);
         host[hlen] = '\0';
         *port = 8765;
     }
 
     if (slash)
-        strncpy(path, slash, LWS_NI_MAX_NAME - 1);
+        strncpy(path, slash, NI_MAXHOST - 1);
     else
         strcpy(path, "/");
 
-    path[LWS_NI_MAX_NAME - 1] = '\0';
+    path[NI_MAXHOST - 1] = '\0';
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,9 +204,9 @@ void *ws_send_thread(void *arg)
     ws_thread_ctx_t *ctx = (ws_thread_ctx_t *)arg;
     g_ws_queue = ctx->queue;
 
-    char host[LWS_NI_MAX_NAME] = {0};
+    char host[NI_MAXHOST] = {0};
     int  port = 8765;
-    char path[LWS_NI_MAX_NAME] = {0};
+    char path[NI_MAXHOST] = {0};
 
     if (ctx->config && ctx->config->ws_url)
         parse_ws_url(ctx->config->ws_url, host, &port, path);
