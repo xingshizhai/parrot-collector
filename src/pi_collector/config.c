@@ -48,8 +48,9 @@ void config_parse(int argc, char *argv[], collector_config_t *cfg) {
 
     int opt;
     int option_index = 0;
+    optind = 1; /* reset getopt */
 
-    while ((opt = getopt_long(argc, argv, "", long_options, &option_index)) != -1) {
+    while ((opt = getopt_long(argc, argv, "+", long_options, &option_index)) != -1) {
         switch (opt) {
         case 'w':
             cfg->ws_url = optarg;

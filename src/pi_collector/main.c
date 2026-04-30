@@ -36,19 +36,23 @@ int main(int argc, char *argv[]) {
 
     printf("[%s] starting parrot collector\n", LOG_TAG);
 
-    /* Initialize shared queue */
-    ws_queue_t queue;
-    ws_queue_init(&queue);
+    /* Initialize shared queue on heap (67MB, too large for stack) */
+    ws_queue_t *queue = calloc(1, sizeof(ws_queue_t));
+    if (!queue) {
+        fprintf(stderr, "[%s] failed to allocate queue\n", LOG_TAG);
+        return EXIT_FAILURE;
+    }
+    ws_queue_init(queue);
 
     /* Set queue pointers for capture threads */
-    video_set_queue(&queue);
-    audio_set_queue(&queue);
+    video_set_queue(queue);
+    audio_set_queue(queue);
 
     /* Create threads */
     pthread_t video_tid, audio_tid, ws_tid;
 
     ws_thread_ctx_t ws_ctx = {
-        .queue  = &queue,
+        .queue  = queue,
         .config = &cfg,
     };
 
@@ -61,8 +65,11 @@ int main(int argc, char *argv[]) {
     pthread_join(audio_tid, NULL);
 
     /* Signal queue shutdown */
-    ws_queue_shutdown(&queue);
+    ws_queue_shutdown(queue);
     pthread_join(ws_tid, NULL);
+
+    ws_queue_destroy(queue);
+    free(queue);
 
     printf("[%s] parrot collector stopped\n", LOG_TAG);
     return 0;
