@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Parrot Collector Dashboard</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="app">
+        <!-- Left sidebar -->
+        <aside class="sidebar">
+            <h1 class="logo">Parrot Collector</h1>
+
+            <div class="status-group">
+                <div class="status-item">
+                    <span class="indicator" id="status-dot"></span>
+                    <span id="status-text">Disconnected</span>
+                </div>
+                <div class="detail-row">
+                    <span class="label">Session</span>
+                    <span class="value" id="session-id">--</span>
+                </div>
+                <div class="detail-row">
+                    <span class="label">Client</span>
+                    <span class="value" id="client-addr">--</span>
+                </div>
+                <div class="detail-row">
+                    <span class="label">Uptime</span>
+                    <span class="value" id="uptime">0s</span>
+                </div>
+            </div>
+
+            <div class="controls">
+                <button id="btn-record" class="btn btn-record" disabled>
+                    Start Recording
+                </button>
+                <button id="btn-config" class="btn btn-secondary">
+                    Configuration
+                </button>
+            </div>
+
+            <div class="stats-group">
+                <h3>Statistics</h3>
+                <div class="detail-row">
+                    <span class="label">Video Frames</span>
+                    <span class="value" id="stat-video">0</span>
+                </div>
+                <div class="detail-row">
+                    <span class="label">Audio Frames</span>
+                    <span class="value" id="stat-audio">0</span>
+                </div>
+                <div class="detail-row">
+                    <span class="label">Audio Level</span>
+                    <span class="value" id="stat-level">-- dBFS</span>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Right main area -->
+        <main class="main">
+            <!-- Top: Audio waveform panel -->
+            <section class="panel audio-panel">
+                <h2>Audio Level</h2>
+                <canvas id="waveform-canvas" width="800" height="200"></canvas>
+                <div class="level-readout">
+                    <span id="level-dbfs">-- dBFS</span>
+                </div>
+            </section>
+
+            <!-- Middle: Video preview panel -->
+            <section class="panel video-panel">
+                <h2>Video Preview</h2>
+                <div class="preview-container">
+                    <img id="preview-img" src="" alt="No preview available">
+                    <span id="preview-placeholder">No active recording</span>
+                </div>
+            </section>
+        </main>
+
+        <!-- Bottom: Session table -->
+        <section class="panel sessions-panel">
+            <h2>Recent Sessions</h2>
+            <table id="sessions-table">
+                <thead>
+                    <tr>
+                        <th>Session ID</th>
+                        <th>Start Time</th>
+                        <th>Duration</th>
+                        <th>Video Frames</th>
+                        <th>Audio Frames</th>
+                        <th>Resolution</th>
+                    </tr>
+                </thead>
+                <tbody id="sessions-body">
+                    <tr><td colspan="6" class="empty">No sessions recorded</td></tr>
+                </tbody>
+            </table>
+        </section>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
