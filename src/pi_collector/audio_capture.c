@@ -2,11 +2,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <alsa/asoundlib.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 #include "config.h"
 #include "protocol.h"
 #include "ws_queue.h"
+
+extern volatile int g_running;
 
 static snd_pcm_t *pcm_handle = NULL;
 static uint16_t audio_seq = 0;
@@ -28,7 +31,7 @@ static uint32_t current_time_ms(void) {
 static int audio_init(const char *device, int sample_rate, int channels, int bits) {
     int err;
 
-    err = snd_pcm_open(&pcm_handle, device, SND_PCM_STREAM_CAPTURE, 0);
+    err = snd_pcm_open(&pcm_handle, device, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK);
     if (err < 0) {
         fprintf(stderr, "audio: cannot open PCM device '%s': %s\n",
                 device, snd_strerror(err));
@@ -36,12 +39,12 @@ static int audio_init(const char *device, int sample_rate, int channels, int bit
     }
 
     err = snd_pcm_set_params(pcm_handle,
-                             bits == 16 ? SND_PCM_FORMAT_S16_LE : SND_PCM_FORMAT_S16_LE,
+                             SND_PCM_FORMAT_S16_LE,
                              SND_PCM_ACCESS_RW_INTERLEAVED,
                              channels,
                              sample_rate,
                              1,        /* allow resampling */
-                             500000);  /* 0.5s latency */
+                             50000);   /* 50ms latency (was 500ms — too large for USB audio) */
     if (err < 0) {
         fprintf(stderr, "audio: cannot set PCM params: %s\n", snd_strerror(err));
         snd_pcm_close(pcm_handle);
@@ -49,8 +52,24 @@ static int audio_init(const char *device, int sample_rate, int channels, int bit
         return -1;
     }
 
-    printf("audio: initialized '%s' at %dHz/%dch/%dbit\n",
-           device, sample_rate, channels, bits);
+    /* Explicitly prepare and start capture (USB audio may not auto-start) */
+    err = snd_pcm_prepare(pcm_handle);
+    if (err < 0) {
+        fprintf(stderr, "audio: snd_pcm_prepare failed: %s\n", snd_strerror(err));
+        snd_pcm_close(pcm_handle);
+        pcm_handle = NULL;
+        return -1;
+    }
+    err = snd_pcm_start(pcm_handle);
+    if (err < 0) {
+        fprintf(stderr, "audio: snd_pcm_start failed: %s\n", snd_strerror(err));
+        snd_pcm_close(pcm_handle);
+        pcm_handle = NULL;
+        return -1;
+    }
+
+    fprintf(stderr, "audio: initialized '%s' at %dHz/%dch/%dbit\n",
+            device, sample_rate, channels, bits);
     return 0;
 }
 
@@ -59,12 +78,30 @@ static int audio_read_chunk(int frames_per_read) {
     snd_pcm_sframes_t frames_read;
     int bytes_per_frame = 2 * 2; /* 2 channels * 2 bytes (16-bit) = 4 bytes per frame */
 
+    /* Wait up to 200ms for audio data before reading (avoids tiny partial reads) */
+    {
+        struct pollfd pfd[4];
+        int nfds = snd_pcm_poll_descriptors(pcm_handle, pfd, 4);
+        if (nfds > 0) {
+            int ret = poll(pfd, (nfds_t)nfds, 200);  /* 200ms timeout */
+            if (ret <= 0) return 0;                   /* timeout or error — check g_running next loop */
+        }
+    }
+
     frames_read = snd_pcm_readi(pcm_handle, audio_buffer, frames_per_read);
 
+    if (frames_read == -EAGAIN) {
+        usleep(5000);
+        return 0;
+    }
     if (frames_read < 0) {
-        /* Underrun or error -- recover */
-        snd_pcm_recover(pcm_handle, frames_read, 1);
-        return 0; /* Not fatal, just retry */
+        snd_pcm_recover(pcm_handle, (int)frames_read, 1);
+        snd_pcm_start(pcm_handle);
+        return 0;
+    }
+    if (frames_read == 0) {
+        usleep(5000);
+        return 0;
     }
 
     if (frames_read > 0) {
@@ -112,14 +149,13 @@ void *audio_capture_thread(void *arg) {
                               ? cfg->audio_frames_per_read
                               : DEFAULT_AUDIO_FRAMES_PER_READ;
 
-    while (1) {
+    while (g_running) {
         if (audio_read_chunk(frames_per_read) < 0) {
-            /* Persistent error or queue shutdown -- backoff and retry */
-            usleep(100000); /* 100ms */
+            if (!g_running) break;
+            usleep(100000);
         }
     }
 
-    /* Cleanup (unreachable in current loop design, but present for completeness) */
     if (pcm_handle) {
         snd_pcm_drop(pcm_handle);
         snd_pcm_close(pcm_handle);

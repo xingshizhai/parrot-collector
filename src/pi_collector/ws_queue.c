@@ -1,5 +1,16 @@
 #include "ws_queue.h"
 #include <string.h>
+#include <stddef.h>
+
+/* Copy only the metadata + actual payload bytes, not the full 1MB buffer */
+static void item_copy(ws_queue_item_t *dst, const ws_queue_item_t *src)
+{
+    dst->type         = src->type;
+    dst->len          = src->len;
+    dst->timestamp_ms = src->timestamp_ms;
+    if (src->len > 0)
+        memcpy(dst->data, src->data, src->len);
+}
 
 void ws_queue_init(ws_queue_t *q) {
     memset(q, 0, sizeof(*q));
@@ -35,32 +46,19 @@ int ws_queue_enqueue(ws_queue_t *q, const ws_queue_item_t *item) {
         return -1;
     }
 
-    /* If queue is full and item is VIDEO, drop oldest frame */
-    while (q->count == WS_QUEUE_CAPACITY) {
+    /* If queue is full, drop oldest frame to make room (applies to all frame types) */
+    if (q->count == WS_QUEUE_CAPACITY) {
         if (q->shutdown) {
             pthread_mutex_unlock(&q->mutex);
             return -1;
         }
-
-        if (item->type == WS_QUEUE_TYPE_VIDEO) {
-            /* Drop oldest (tail) to make room */
-            q->tail = (q->tail + 1) % WS_QUEUE_CAPACITY;
-            q->count--;
-            q->total_dropped++;
-            /* Now there's space, break out of the while loop */
-            break;
-        } else {
-            /* AUDIO: block until space available */
-            pthread_cond_wait(&q->not_full, &q->mutex);
-            if (q->shutdown) {
-                pthread_mutex_unlock(&q->mutex);
-                return -1;
-            }
-        }
+        q->tail = (q->tail + 1) % WS_QUEUE_CAPACITY;
+        q->count--;
+        q->total_dropped++;
     }
 
     /* Write item at head */
-    memcpy(&q->items[q->head], item, sizeof(ws_queue_item_t));
+    item_copy(&q->items[q->head], item);
     q->head = (q->head + 1) % WS_QUEUE_CAPACITY;
     q->count++;
     q->total_enqueued++;
@@ -84,7 +82,7 @@ int ws_queue_dequeue(ws_queue_t *q, ws_queue_item_t *item) {
     }
 
     /* Read item from tail */
-    memcpy(item, &q->items[q->tail], sizeof(ws_queue_item_t));
+    item_copy(item, &q->items[q->tail]);
     q->tail = (q->tail + 1) % WS_QUEUE_CAPACITY;
     q->count--;
     q->total_dequeued++;
@@ -103,7 +101,7 @@ int ws_queue_try_dequeue(ws_queue_t *q, ws_queue_item_t *item) {
         return -1;
     }
 
-    memcpy(item, &q->items[q->tail], sizeof(ws_queue_item_t));
+    item_copy(item, &q->items[q->tail]);
     q->tail = (q->tail + 1) % WS_QUEUE_CAPACITY;
     q->count--;
     q->total_dequeued++;

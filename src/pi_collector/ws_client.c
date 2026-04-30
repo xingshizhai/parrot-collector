@@ -17,7 +17,8 @@
 /* ------------------------------------------------------------------ */
 
 typedef struct {
-    ws_queue_t         *queue;
+    ws_queue_t         *video_queue;
+    ws_queue_t         *audio_queue;
     collector_config_t *config;
 } ws_thread_ctx_t;
 
@@ -25,11 +26,17 @@ typedef struct {
 /* Global state                                                       */
 /* ------------------------------------------------------------------ */
 
-static ws_queue_t         *g_ws_queue   = NULL;
-static struct lws         *g_wsi        = NULL;
-static volatile int        g_connected   = 0;
-static volatile int        g_running     = 1;
-static volatile uint16_t   g_ctrl_seq    = 0;
+static ws_queue_t         *g_video_queue      = NULL;
+static ws_queue_t         *g_audio_queue      = NULL;
+static volatile int        g_send_audio_next  = 0;     /* alternation flag: 0=video, 1=audio */
+static struct lws         *g_wsi             = NULL;
+static volatile int        g_connected        = 0;
+extern volatile int        g_running;
+static volatile uint16_t   g_ctrl_seq         = 0;
+static volatile int        g_send_start_sess  = 0;     /* send start_session from writable cb */
+static volatile int        g_send_heartbeat   = 0;     /* send heartbeat from writable cb */
+static char                g_heartbeat_buf[128];       /* heartbeat JSON payload */
+static volatile size_t     g_heartbeat_len    = 0;
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
@@ -70,6 +77,8 @@ static void parse_ws_url(const char *url, char *host, int *port, char *path)
 
     if (slash)
         colon = memchr(p, ':', (size_t)(slash - p));
+    else
+        colon = strchr(p, ':');
 
     if (colon) {
         int hlen = (int)(colon - p);
@@ -93,6 +102,9 @@ static void parse_ws_url(const char *url, char *host, int *port, char *path)
     path[NI_MAXHOST - 1] = '\0';
 }
 
+/* Forward declaration */
+static void send_control_frame(struct lws *wsi, const char *json, size_t json_len);
+
 /* ------------------------------------------------------------------ */
 /* libwebsockets callback                                             */
 /* ------------------------------------------------------------------ */
@@ -109,6 +121,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
         g_wsi = wsi;
         g_connected = 1;
         g_ctrl_seq = 0;
+        g_send_start_sess = 1;  /* will be sent from WRITEABLE callback */
         lws_callback_on_writable(wsi);
         break;
 
@@ -117,9 +130,46 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
         break;
 
     case LWS_CALLBACK_CLIENT_WRITEABLE:
-        if (g_ws_queue && g_connected) {
+        if (!g_connected) break;
+
+        /* If LWS is still draining a previous partial write, wait. */
+        if (lws_partial_buffered(wsi)) {
+            lws_callback_on_writable(wsi);
+            break;
+        }
+
+        /* Send start_session once per connection */
+        if (g_send_start_sess) {
+            g_send_start_sess = 0;
+            const char *start_msg =
+                "{\"cmd\":\"start_session\",\"config\":{"
+                "\"resolution\":\"640x480\","
+                "\"audio_rate\":48000}}";
+            send_control_frame(wsi, start_msg, strlen(start_msg));
+            fprintf(stderr, "ws: sent start_session\n");
+            break;
+        }
+
+        /* Send pending heartbeat */
+        if (g_send_heartbeat) {
+            size_t hlen = g_heartbeat_len;
+            g_send_heartbeat = 0;
+            send_control_frame(wsi, g_heartbeat_buf, hlen);
+            break;
+        }
+
+        /* Dequeue and send one data frame — alternate between audio and video */
+        {
+            ws_queue_t *primary   = g_send_audio_next ? g_audio_queue : g_video_queue;
+            ws_queue_t *secondary = g_send_audio_next ? g_video_queue : g_audio_queue;
+            g_send_audio_next = !g_send_audio_next;
+
             ws_queue_item_t item;
-            if (ws_queue_try_dequeue(g_ws_queue, &item) == 0) {
+            int got = 0;
+            if (primary   && ws_queue_try_dequeue(primary,   &item) == 0) got = 1;
+            else if (secondary && ws_queue_try_dequeue(secondary, &item) == 0) got = 1;
+
+            if (got) {
                 size_t total = item.len + LWS_PRE;
                 unsigned char *buf = (unsigned char *)malloc(total);
                 if (buf) {
@@ -141,7 +191,9 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
         break;
 
     case LWS_CALLBACK_CLOSED:
+#ifdef LWS_CALLBACK_CLIENT_CLOSED
     case LWS_CALLBACK_CLIENT_CLOSED:
+#endif
         fprintf(stderr, "ws: connection closed\n");
         g_connected = 0;
         g_wsi = NULL;
@@ -156,10 +208,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
 
 static const struct lws_protocols protocols[] = {
     {
-        "parrot-collector",
-        ws_callback,
-        0,
-        0,
+        .name                  = "parrot-collector",
+        .callback              = ws_callback,
+        .per_session_data_size = 0,
+        .rx_buffer_size        = 0,
     },
     { NULL, NULL, 0, 0 }
 };
@@ -202,7 +254,8 @@ static void send_control_frame(struct lws *wsi, const char *json,
 void *ws_send_thread(void *arg)
 {
     ws_thread_ctx_t *ctx = (ws_thread_ctx_t *)arg;
-    g_ws_queue = ctx->queue;
+    g_video_queue = ctx->video_queue;
+    g_audio_queue = ctx->audio_queue;
 
     char host[NI_MAXHOST] = {0};
     int  port = 8765;
@@ -267,33 +320,32 @@ void *ws_send_thread(void *arg)
                 continue;
             }
 
-            /* Send start_session control frame */
-            const char *start_msg =
-                "{\"cmd\":\"start_session\",\"config\":{"
-                "\"resolution\":\"1080p\","
-                "\"audio_rate\":48000}}";
-            send_control_frame(wsi, start_msg, strlen(start_msg));
-            fprintf(stderr, "ws: sent start_session\n");
+            /* start_session will be sent from LWS_CALLBACK_CLIENT_WRITEABLE */
             continue;
         }
 
         /* ---- connected: service LWS + dequeue + heartbeat -------- */
         lws_service(context, 10);   /* 10 ms non-blocking poll */
 
-        /* Request a writable callback so queued frames get sent. */
-        if (g_wsi)
-            lws_callback_on_writable(g_wsi);
+        if (!g_wsi || !g_connected) continue;
 
-        /* Heartbeat every WS_HEARTBEAT_INTERVAL_MS */
+        /* Schedule heartbeat via flag (written from WRITEABLE callback) */
         uint32_t now = uptime_ms();
         if (now - last_heartbeat >= WS_HEARTBEAT_INTERVAL_MS) {
-            char hb[96];
-            int n = snprintf(hb, sizeof(hb),
+            int n = snprintf(g_heartbeat_buf, sizeof(g_heartbeat_buf),
                              "{\"cmd\":\"heartbeat\",\"uptime_ms\":%u}", now);
-            if (n > 0 && g_wsi)
-                send_control_frame(g_wsi, hb, (size_t)n);
+            if (n > 0) {
+                g_heartbeat_len = (size_t)n;
+                g_send_heartbeat = 1;
+            }
             last_heartbeat = now;
         }
+
+        /* Request WRITEABLE if there's work to do */
+        if (g_send_start_sess || g_send_heartbeat ||
+            (g_video_queue && g_video_queue->count > 0) ||
+            (g_audio_queue && g_audio_queue->count > 0))
+            lws_callback_on_writable(g_wsi);
     }
 
     fprintf(stderr, "ws: shutting down\n");

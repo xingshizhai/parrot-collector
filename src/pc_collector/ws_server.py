@@ -82,10 +82,11 @@ class WSServer:
             await self._server.wait_closed()
             logger.info("WebSocket server stopped")
 
-    async def _handle_connection(self, websocket: WebSocketServerProtocol, path: str):
+    async def _handle_connection(self, websocket: WebSocketServerProtocol):
         """Handle a single Pi connection."""
         self.state.connected = True
         self.state.client_address = websocket.remote_address[0]
+        self._recv_buffer = bytearray()  # reset per connection
         await self.state.notify()
         logger.info("Pi connected from %s", self.state.client_address)
 

@@ -46,7 +46,7 @@ class SessionRecorder:
         self.wav_file = wave.open(str(self.audio_path), 'wb')
         self.wav_file.setnchannels(2)   # stereo
         self.wav_file.setsampwidth(2)   # 16-bit
-        self.wav_file.setframerate(48000)
+        self.wav_file.setframerate(32000)
 
         # Statistics
         self.start_time = now
@@ -70,7 +70,7 @@ class SessionRecorder:
         """Start FFmpeg subprocess for H.264 → MP4 muxing."""
         cmd = [
             "ffmpeg", "-y",
-            "-f", "h264",
+            "-f", "mjpeg",
             "-i", "pipe:0",
             "-c:v", "copy",
             "-movflags", "+faststart",

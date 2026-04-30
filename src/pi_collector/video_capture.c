@@ -15,6 +15,8 @@
 #include "protocol.h"
 #include "ws_queue.h"
 
+extern volatile int g_running;
+
 #define NUM_BUFFERS 4
 
 /* Global queue pointer (set by main.c before thread start) */
@@ -49,7 +51,7 @@ static int video_set_format(int fd, int width, int height) {
     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     fmt.fmt.pix.width       = width;
     fmt.fmt.pix.height      = height;
-    fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_H264;
+    fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
     fmt.fmt.pix.field       = V4L2_FIELD_NONE;
 
     if (ioctl(fd, VIDIOC_S_FMT, &fmt) < 0) {
@@ -58,7 +60,7 @@ static int video_set_format(int fd, int width, int height) {
     }
 
     /* Verify what the driver actually gave us */
-    fprintf(stderr, "video: format set to %dx%d H264 (got %dx%d)\n",
+    fprintf(stderr, "video: format set to %dx%d MJPEG (got %dx%d)\n",
             width, height, fmt.fmt.pix.width, fmt.fmt.pix.height);
     return 0;
 }
@@ -206,13 +208,13 @@ void *video_capture_thread(void *arg) {
 
     /* Main capture loop */
     fprintf(stderr, "video: entering capture loop\n");
-    while (1) {
+    while (g_running) {
         fd_set fds;
         FD_ZERO(&fds);
         FD_SET(fd, &fds);
 
         struct timeval tv;
-        tv.tv_sec  = 2;
+        tv.tv_sec  = 1;
         tv.tv_usec = 0;
 
         int ret = select(fd + 1, &fds, NULL, NULL, &tv);
@@ -246,7 +248,7 @@ void *video_capture_thread(void *arg) {
             continue;
         }
 
-        /* Encode and enqueue the H.264 NALU */
+        /* Encode and enqueue the MJPEG frame */
         video_enqueue_frame((const uint8_t *)bufs[buf.index].start,
                             buf.bytesused);
 
