@@ -1,0 +1,25 @@
+# Makefile for PARROT v1 protocol tests
+# Build: make -f Makefile.protocol
+# Build & run: make -f Makefile.protocol test
+
+CC      = gcc
+CFLAGS  = -Wall -Wextra -std=c11 -I../src
+SRCDIR  = ../src/pi_collector
+TESTDIR = .
+
+PROTOCOL_SRC = $(SRCDIR)/protocol.c
+TEST_SRC     = $(TESTDIR)/test_protocol.c
+TEST_BIN     = test_protocol
+
+.PHONY: all test clean
+
+all: test
+
+$(TEST_BIN): $(PROTOCOL_SRC) $(TEST_SRC)
+	$(CC) $(CFLAGS) $(TEST_SRC) $(PROTOCOL_SRC) -o $(TEST_BIN)
+
+test: $(TEST_BIN)
+	./$(TEST_BIN)
+
+clean:
+	rm -f $(TEST_BIN)
