@@ -96,7 +96,7 @@ static int video_streamon(int fd) {
     return 0;
 }
 
-static volatile uint16_t video_seq = 0;
+static uint16_t video_seq = 0;
 
 /* Encode and enqueue a captured frame */
 static void video_enqueue_frame(const uint8_t *data, size_t len) {
@@ -117,7 +117,7 @@ static void video_enqueue_frame(const uint8_t *data, size_t len) {
 
     /* Encode PARROT header directly into item.data */
     parrot_encode_header(item.data, PARROT_TYPE_VIDEO,
-                         __atomic_add_fetch(&video_seq, 1, __ATOMIC_SEQ_CST),
+                         video_seq++,
                          item.timestamp_ms, (uint32_t)len, data, len);
 
     /* Copy payload after header */
