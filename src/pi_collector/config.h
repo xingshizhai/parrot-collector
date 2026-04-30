@@ -11,8 +11,8 @@
 #define DEFAULT_VIDEO_FPS 30
 
 /* Audio configuration */
-#define DEFAULT_AUDIO_DEVICE "hw:1,0"  /* C920 USB audio */
-#define DEFAULT_AUDIO_SAMPLE_RATE 48000
+#define DEFAULT_AUDIO_DEVICE "hw:2,0"  /* C920 USB audio (card 2) */
+#define DEFAULT_AUDIO_SAMPLE_RATE 32000
 #define DEFAULT_AUDIO_CHANNELS 2
 #define DEFAULT_AUDIO_BITS_PER_SAMPLE 16
 #define DEFAULT_AUDIO_FRAMES_PER_READ 1024  /* ~21ms at 48kHz */
