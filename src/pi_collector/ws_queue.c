@@ -94,3 +94,21 @@ int ws_queue_dequeue(ws_queue_t *q, ws_queue_item_t *item) {
     pthread_mutex_unlock(&q->mutex);
     return 0;
 }
+
+int ws_queue_try_dequeue(ws_queue_t *q, ws_queue_item_t *item) {
+    pthread_mutex_lock(&q->mutex);
+
+    if (q->shutdown || q->count == 0) {
+        pthread_mutex_unlock(&q->mutex);
+        return -1;
+    }
+
+    memcpy(item, &q->items[q->tail], sizeof(ws_queue_item_t));
+    q->tail = (q->tail + 1) % WS_QUEUE_CAPACITY;
+    q->count--;
+    q->total_dequeued++;
+
+    pthread_cond_signal(&q->not_full);
+    pthread_mutex_unlock(&q->mutex);
+    return 0;
+}

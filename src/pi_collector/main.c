@@ -11,6 +11,12 @@ extern void *video_capture_thread(void *arg);
 extern void *audio_capture_thread(void *arg);
 extern void *ws_send_thread(void *arg);
 
+/* Thread context for the WebSocket send thread */
+typedef struct {
+    ws_queue_t         *queue;
+    collector_config_t *config;
+} ws_thread_ctx_t;
+
 static volatile int running = 1;
 
 static void signal_handler(int sig) {
@@ -35,9 +41,14 @@ int main(int argc, char *argv[]) {
     /* Create threads */
     pthread_t video_tid, audio_tid, ws_tid;
 
+    ws_thread_ctx_t ws_ctx = {
+        .queue  = &queue,
+        .config = &cfg,
+    };
+
     pthread_create(&video_tid, NULL, video_capture_thread, &cfg);
     pthread_create(&audio_tid, NULL, audio_capture_thread, &cfg);
-    pthread_create(&ws_tid, NULL, ws_send_thread, &queue);
+    pthread_create(&ws_tid, NULL, ws_send_thread, &ws_ctx);
 
     /* Wait for threads to finish */
     pthread_join(video_tid, NULL);

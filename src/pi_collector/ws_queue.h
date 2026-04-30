@@ -51,6 +51,10 @@ int ws_queue_enqueue(ws_queue_t *q, const ws_queue_item_t *item);
  * Returns 0 on success, -1 if queue is shut down. */
 int ws_queue_dequeue(ws_queue_t *q, ws_queue_item_t *item);
 
+/* Try to dequeue a frame without blocking.
+ * Returns 0 on success, -1 if queue is empty or shut down. */
+int ws_queue_try_dequeue(ws_queue_t *q, ws_queue_item_t *item);
+
 /* Signal shutdown (wake all waiting threads) */
 void ws_queue_shutdown(ws_queue_t *q);
 
