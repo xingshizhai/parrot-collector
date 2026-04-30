@@ -7,6 +7,11 @@
 #include <sys/ioctl.h>
 #include <arpa/inet.h>
 #include <libwebsockets.h>
+
+/* LWS_NI_MAX_NAME was added in libwebsockets > 4.3; define fallback for 4.3.x */
+#ifndef LWS_NI_MAX_NAME
+#define LWS_NI_MAX_NAME 256
+#endif
 #include <time.h>
 #include "config.h"
 #include "protocol.h"
