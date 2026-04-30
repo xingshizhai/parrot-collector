@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Project-specific
+recordings/
+*.wav
+*.mp4
+*.heapsnapshot
+out.txt
+
+# Models / training artifacts
+models/
+*.tflite
+*.keras
+*.onnx
+
+# Claude Code
+.superpowers/
+MEMORY.md
