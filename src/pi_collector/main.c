@@ -1,0 +1,52 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <signal.h>
+#include <pthread.h>
+#include "config.h"
+#include "protocol.h"
+#include "ws_queue.h"
+
+/* Forward declarations for threads (implemented in other files) */
+extern void *video_capture_thread(void *arg);
+extern void *audio_capture_thread(void *arg);
+extern void *ws_send_thread(void *arg);
+
+static volatile int running = 1;
+
+static void signal_handler(int sig) {
+    (void)sig;
+    running = 0;
+}
+
+int main(int argc, char *argv[]) {
+    collector_config_t cfg = {0};
+    config_parse(argc, argv, &cfg);
+    config_print(&cfg);
+
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+
+    printf("[%s] starting parrot collector\n", LOG_TAG);
+
+    /* Initialize shared queue */
+    ws_queue_t queue;
+    ws_queue_init(&queue);
+
+    /* Create threads */
+    pthread_t video_tid, audio_tid, ws_tid;
+
+    pthread_create(&video_tid, NULL, video_capture_thread, &cfg);
+    pthread_create(&audio_tid, NULL, audio_capture_thread, &cfg);
+    pthread_create(&ws_tid, NULL, ws_send_thread, &queue);
+
+    /* Wait for threads to finish */
+    pthread_join(video_tid, NULL);
+    pthread_join(audio_tid, NULL);
+
+    /* Signal queue shutdown */
+    ws_queue_shutdown(&queue);
+    pthread_join(ws_tid, NULL);
+
+    printf("[%s] parrot collector stopped\n", LOG_TAG);
+    return 0;
+}
