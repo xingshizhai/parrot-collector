@@ -10,6 +10,8 @@
 extern void *video_capture_thread(void *arg);
 extern void *audio_capture_thread(void *arg);
 extern void *ws_send_thread(void *arg);
+extern void video_set_queue(ws_queue_t *q);
+extern void audio_set_queue(ws_queue_t *q);
 
 /* Thread context for the WebSocket send thread */
 typedef struct {
@@ -37,6 +39,10 @@ int main(int argc, char *argv[]) {
     /* Initialize shared queue */
     ws_queue_t queue;
     ws_queue_init(&queue);
+
+    /* Set queue pointers for capture threads */
+    video_set_queue(&queue);
+    audio_set_queue(&queue);
 
     /* Create threads */
     pthread_t video_tid, audio_tid, ws_tid;
