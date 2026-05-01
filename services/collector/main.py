@@ -38,6 +38,12 @@ async def ws_endpoint(websocket: WebSocket):
     await handle_ws(websocket, OUTPUT_DIR, db_factory, broadcaster, PROCESSOR_URL)
 
 
+@app.websocket("/")
+async def ws_endpoint_root(websocket: WebSocket):
+    """Root path alias for rk_collector compatibility (connects to ws://host:port/)."""
+    await handle_ws(websocket, OUTPUT_DIR, db_factory, broadcaster, PROCESSOR_URL)
+
+
 @app.get("/status")
 def get_status():
     return {
