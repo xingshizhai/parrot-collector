@@ -104,7 +104,11 @@ def make_engine(db_path: str):
 
 def init_db(engine):
     """建表（已有表不覆盖）+ 执行 ALTER TABLE 补列。"""
-    Base.metadata.create_all(engine)
+    try:
+        Base.metadata.create_all(engine, checkfirst=True)
+    except OperationalError:
+        # 并发启动时可能出现竞争，忽略"table already exists"
+        pass
     with engine.connect() as conn:
         # 兼容旧 sessions 表（字段可能缺失）
         for col, ddl in [
