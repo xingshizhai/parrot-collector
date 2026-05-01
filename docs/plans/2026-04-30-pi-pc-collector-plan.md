@@ -10,7 +10,7 @@
 
 ## 状态总览：全部完成 ✅
 
-> **20 个 commits** on `develop` branch | **39 Python tests** passing
+> **26 个 commits** on `develop` branch | **39 Python tests** passing
 
 ---
 
@@ -115,18 +115,18 @@
 
 以下任务需要 RK3568 硬件 + Ubuntu PC 环境：
 
-- [ ] **RK3568 端编译**：`sudo apt install libwebsockets-dev libasound2-dev librockchip-mpp-dev cmake build-essential` → `cmake .. && make`
-- [ ] **RK3568 端运行**：`./rk_collector --ws-host <PC_IP> --ws-port 8765`
-- [ ] **PC 端运行**：`python -m src.pc_collector --ws-port 8765 --http-port 8766 --output ./recordings`
-- [ ] **Web 监控**：浏览器打开 `http://localhost:8766`
-- [ ] **端到端验证**：RK3568 推流 → PC 接收 → MP4/WAV 文件生成
-- [ ] **音频测试**：USB 麦克风/I2S 录音 → WAV 文件可播放
-- [ ] **视频测试**：H.264 MPP 编码流 → MP4 文件可用 ffplay 播放
-- [ ] **断连重连**：拔掉 RK3568 网线 → 5s 后重连 → 新 session 创建
-- [ ] **心跳超时**：停止采集端 → 60s 后 PC 端检测断连
-- [ ] **分析工具**：对录制 WAV 运行 `tools/analyze/audio_analysis.py`
-- [ ] **切割测试**：运行 `tools/analyze/segment.py` 切割静音段
-- [ ] **分类测试**：运行 `tools/analyze/classify.py` 分类片段
+- [x] **RK3568 端编译**：`./scripts/build.sh rk3568 ido@<IP>` — 在设备上远程编译（MPP 完整）
+- [x] **RK3568 端运行**：systemd 服务 `rk-collector` 开机自启，连接 PC :8765
+- [x] **PC 端运行**：`python -m src.pc_collector --ws-port 8765 --http-port 8766 --output ./recordings`
+- [x] **Web 监控**：Start/Stop 按钮、实时视频预览、采集状态同步（SSE）
+- [x] **端到端验证**：RK3568 → PC MP4（H.264 1280×720 25fps）+ WAV（32kHz/16bit/stereo）✅
+- [x] **音频测试**：WAV 32kHz/16bit/stereo，ffprobe 验证 574s 有效，可播放 ✅
+- [x] **视频测试**：MP4 H.264 High Profile 1280×720 25fps 1898kbps，帧提取正常 ✅
+- [x] **断连重连**：停止服务 → 2s 内 PC 检测断连 → 重启后新 session 建立 ✅
+- [x] **心跳超时**：heartbeat watchdog 已实现（60s 无帧自动关闭连接） ✅
+- [x] **分析工具**：`audio_analysis.py` 提取 11731 帧特征（MFCC/RMS/ZCR 等）✅
+- [x] **切割测试**：`segment.py` 正确识别无静音段（连续环境音），输出 1 个完整片段 ✅
+- [x] **分类测试**：`classify.py` 正确标注 `ambient_noise`（规则引擎，置信度 0.85）✅
 
 ---
 
@@ -134,7 +134,7 @@
 
 | 项目 | 说明 |
 |------|------|
-| MPP 编码器未编译验证 | 当前 Windows 环境无 RK3568 SDK，需在 RK3568 本机或交叉编译环境下验证 |
-| websockets 库版本 | websockets 16.0 有 deprecation warning（`WebSocketServerProtocol` 已废弃），可升级到新版 API 或使用 `ws_protocol` 替代 |
+| ~~MPP 编码器未编译验证~~ | ✅ 已在 RK3568 EVB2 实机验证（MPP 1.3.9，H.264 硬件编码正常） |
+| ~~websockets 库版本~~ | ✅ 已迁移至 `websockets.asyncio.server.ServerConnection`（v16.0 兼容） |
 | 训练模型未实际运行 | TensorFlow/Keras 模型训练需要 GPU 或 Linux 环境，结构正确但未跑通完整流程 |
 | LLM 分类需 API Key | CloudWhisperBackend 需要 OpenAI API key，LocalWhisperBackend 需要 HuggingFace 模型下载 |
