@@ -8,7 +8,10 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -pthread")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LWS REQUIRED libwebsockets)
 pkg_check_modules(ALSA REQUIRED alsa)
-pkg_check_modules(MPP rockchip_mpp)  # Rockchip MPP hardware encoder
+# MPP: auto-detect unless explicitly set via -DHAVE_MPP=ON/OFF
+if(NOT DEFINED HAVE_MPP OR HAVE_MPP)
+    pkg_check_modules(MPP rockchip_mpp)
+endif()
 
 # Include directories
 include_directories(src/rk_collector)
@@ -16,6 +19,9 @@ include_directories(${LWS_INCLUDE_DIRS})
 include_directories(${ALSA_INCLUDE_DIRS})
 if(MPP_FOUND)
     include_directories(${MPP_INCLUDE_DIRS} ${MPP_INCLUDE_DIRS}/rockchip)
+    message(STATUS "MPP found: ${MPP_VERSION} — hardware encoding enabled")
+else()
+    message(STATUS "MPP not found — software fallback (no hardware encoding)")
 endif()
 
 # Source files
