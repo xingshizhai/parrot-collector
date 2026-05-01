@@ -47,6 +47,7 @@ async def main():
         output_dir=str(output_dir),
         state=shared_state,
         db=db,
+        heartbeat_timeout_ms=config.heartbeat_timeout_ms,
     )
     await ws_server.start()
 

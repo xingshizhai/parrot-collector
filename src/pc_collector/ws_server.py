@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import websockets
-from websockets.server import WebSocketServerProtocol
+from websockets.asyncio.server import ServerConnection
 
 from .protocol import ParrotFrame, FrameType, decode_frame, verify_crc, HEADER_SIZE
 
@@ -77,12 +77,14 @@ class WSServer:
     """WebSocket server that receives PARROT v1 frames from the Pi."""
 
     def __init__(self, host: str, port: int, output_dir: str,
-                 state: SharedState, db: ParrotDB):
+                 state: SharedState, db: ParrotDB,
+                 heartbeat_timeout_ms: int = 60000):
         self.host = host
         self.port = port
         self.output_dir = output_dir
         self.state = state
         self.db = db
+        self.heartbeat_timeout_s = heartbeat_timeout_ms / 1000
         self._server = None
         self._recv_buffer = bytearray()
 
@@ -103,7 +105,24 @@ class WSServer:
             await self._server.wait_closed()
             logger.info("WebSocket server stopped")
 
-    async def _handle_connection(self, websocket: WebSocketServerProtocol):
+    async def _heartbeat_watchdog(self, websocket: ServerConnection):
+        """Close connection if no frames received within heartbeat_timeout_s."""
+        check_interval = min(10.0, self.heartbeat_timeout_s / 3)
+        while True:
+            await asyncio.sleep(check_interval)
+            last = self.state.last_frame_time
+            if last is None:
+                continue
+            elapsed = (datetime.now(timezone.utc) - last).total_seconds()
+            if elapsed > self.heartbeat_timeout_s:
+                logger.warning(
+                    "Heartbeat timeout: no data for %.0fs (limit %.0fs) — closing",
+                    elapsed, self.heartbeat_timeout_s,
+                )
+                await websocket.close()
+                return
+
+    async def _handle_connection(self, websocket: ServerConnection):
         """Handle a single Pi connection."""
         self.state.connected = True
         self.state.client_address = websocket.remote_address[0]
@@ -114,6 +133,7 @@ class WSServer:
         # Query initial capture state from device
         await self.state.send_command({"cmd": "get_status"})
 
+        watchdog = asyncio.create_task(self._heartbeat_watchdog(websocket))
         try:
             async for message in websocket:
                 if isinstance(message, str):
@@ -155,6 +175,7 @@ class WSServer:
         except websockets.exceptions.ConnectionClosed:
             logger.info("Pi disconnected")
         finally:
+            watchdog.cancel()
             # Close current recorder
             if self.state.recorder:
                 self.state.recorder.close()
