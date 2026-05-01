@@ -38,6 +38,8 @@ async def start_event_bus():
     sources = [
         (config.collector_url, "collector"),
         (config.processor_url, "processor"),
+        (config.training_url,  "training"),
+        (config.llm_url,       "llm"),
     ]
     for url, name in sources:
         asyncio.create_task(_forward_sse(url, name))

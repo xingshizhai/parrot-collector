@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from services.web_backend.config import config, load_config, save_config
 from services.web_backend.event_bus import start_event_bus, frontend_broadcaster
 from services.web_backend.aggregator import get_dashboard
-from services.web_backend.routers import devices, sessions, segments, jobs
+from services.web_backend.routers import devices, sessions, segments, jobs, models
 
 
 @asynccontextmanager
@@ -29,6 +29,7 @@ app.include_router(devices.router)
 app.include_router(sessions.router)
 app.include_router(segments.router)
 app.include_router(jobs.router)
+app.include_router(models.router)
 
 
 @app.get("/health")
@@ -38,7 +39,15 @@ def health():
 
 @app.get("/api/dashboard")
 async def dashboard():
-    return await get_dashboard()
+    import httpx
+    base = await get_dashboard()
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as c:
+            r = await c.get(f"{config.training_url}/gpu/status")
+            base["gpu"] = r.json()
+    except Exception:
+        base["gpu"] = {"gpus": [], "error": "unreachable"}
+    return base
 
 
 @app.get("/api/config")
