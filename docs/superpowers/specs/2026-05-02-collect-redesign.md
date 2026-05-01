@@ -268,16 +268,17 @@ Config 页新增：
 
 ## 5. Web 前端改动
 
-### 5.1 导航结构（6 个页面）
+### 5.1 导航结构（7 个页面）
 
 | 页面 | 路由 | 说明 |
 |------|------|------|
 | 仪表盘 | `/` | 概览，不变 |
 | **采集** | `/collect` | **新增** |
-| 录制会话 | `/sessions` | 不变 |
+| **媒体库** | `/media` | **新增**：浏览/播放/管理录制文件 |
+| 录制会话 | `/sessions` | 保持轻量，只看处理状态 |
 | 片段库 | `/segments` | 不变 |
 | 训练 | `/training` | 不变 |
-| 系统设置 | `/config` | 增加 DATA_DIR 配置 |
+| 系统设置 | `/config` | 增加 data_dir 配置 |
 
 ### 5.2 采集页面布局
 
@@ -318,6 +319,117 @@ Config 页新增：
 
 ---
 
+## 5a. 媒体库页面（独立新增）
+
+### 5a.1 功能概述
+
+独立页面 `/media`，专门浏览、播放和管理 `{data_dir}` 下的录制 MP4 文件。
+Sessions 页面保持轻量，只看处理状态。媒体库专注文件操作。
+
+### 5a.2 后端 API（web-backend 新增）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/media` | 分页列出所有录制文件，支持 `?date=YYYY-MM-DD&page=&limit=` 过滤 |
+| GET | `/api/media/{session_id}/stream` | 流式传输 MP4 文件，**支持 Range 请求**（浏览器拖动进度条需要） |
+| GET | `/api/media/{session_id}/thumbnail` | 提取首帧 JPEG 作为封面图 |
+| DELETE | `/api/media/{session_id}` | 删除录制文件（.mp4 + .json 元数据） |
+
+**Range 请求说明**：浏览器 `<video>` 在拖动进度条时会发送 `Range: bytes=x-y` 请求。
+`/api/media/{id}/stream` 必须正确处理 206 Partial Content 响应，否则无法 seek。
+
+实现方式：使用 `aiofiles` 按需读取文件块，解析 `Range` 头，返回对应字节段。
+
+**`GET /api/media` 响应格式：**
+```json
+{
+  "files": [
+    {
+      "session_id": "20260501_225135",
+      "date": "2026-05-01",
+      "file_mp4": "recordings/2026/05/01/parrot_20260501_225135.mp4",
+      "size_bytes": 52428800,
+      "duration_s": 247,
+      "resolution": "1280x720",
+      "created_at": "2026-05-01T22:51:35Z",
+      "has_thumbnail": true
+    }
+  ],
+  "total": 42,
+  "page": 1
+}
+```
+
+**`GET /api/config/disk` 响应格式（Config 页用）：**
+```json
+{
+  "data_dir": "/media/nas/parrot",
+  "total_gb": 500,
+  "used_gb": 123.4,
+  "free_gb": 376.6,
+  "used_percent": 24.7
+}
+```
+
+### 5a.3 前端页面设计
+
+**布局：** 左侧文件列表 + 右侧播放器面板（点击文件切换）
+
+```
+┌──────────────────────┬──────────────────────────────────┐
+│  文件列表（左）        │  视频播放器（右）                   │
+│                      │  ┌────────────────────────────┐  │
+│  📅 2026-05-01 ▾     │  │   <video controls>          │  │
+│  ┌──────────────┐    │  │                             │  │
+│  │ 🎬 22:51 (4m)│◀active│  1280×720 · 4m07s · 50MB  │  │
+│  │ 50MB 1280×720│    │  └────────────────────────────┘  │
+│  └──────────────┘    │                                  │
+│  ┌──────────────┐    │  会话信息                         │
+│  │ 🎬 22:51 (9m)│    │  Session: 20260501_225135        │
+│  │ 95MB 1280×720│    │  日期: 2026-05-01 22:51          │
+│  └──────────────┘    │  时长: 4m07s                     │
+│                      │  大小: 50.0 MB                   │
+│  📅 2026-04-30 ▾     │  分辨率: 1280×720               │
+│  ...                 │                                  │
+│                      │  [▼ 下载]  [🗑 删除]              │
+└──────────────────────┴──────────────────────────────────┘
+```
+
+### 5a.4 新增组件
+
+**`MediaLibrary.jsx`**（页面主体）
+- 按日期分组的文件列表
+- 点击文件在右侧加载播放器
+- 日期范围筛选
+
+**`VideoPlayer.jsx`**
+```jsx
+// 核心：HTML5 video 直接调 stream 端点，浏览器处理 Range
+<video
+  key={sessionId}           // sessionId 变化时强制重建
+  controls
+  style={{ width: '100%' }}
+  poster={`/api/media/${sessionId}/thumbnail`}
+>
+  <source src={`/api/media/${sessionId}/stream`} type="video/mp4" />
+</video>
+```
+
+### 5a.5 新增文件
+
+| 文件 | 说明 |
+|------|------|
+| `web/src/pages/MediaLibrary.jsx` | 媒体库主页面 |
+| `web/src/components/VideoPlayer.jsx` | HTML5 视频播放器组件 |
+| `services/web_backend/routers/media.py` | 媒体文件 API 路由 |
+
+修改文件：
+- `services/web_backend/main.py`：注册 `media.router`
+- `web/src/App.jsx`：注册 `/media` 路由
+- `web/src/components/AppLayout.jsx`：侧边栏加「🎬 媒体库」
+
+---
+
 ## 6. 文件改动清单
 
 ### RK3568 C 代码
@@ -348,6 +460,7 @@ Config 页新增：
 | `services/web_backend/config.py` | 删除（由 shared/app_config.py 替代） |
 | `services/web_backend/main.py` | 修改（改用 shared.app_config，增加 /api/config/disk） |
 | `services/web_backend/routers/sessions.py` | 修改（data_dir 来自 config） |
+| `services/web_backend/routers/media.py` | 新增（媒体库 API：list/stream/thumbnail/delete） |
 
 ### React 前端
 
@@ -356,9 +469,11 @@ Config 页新增：
 | `web/src/pages/Collect.jsx` | 新增 |
 | `web/src/components/MjpegPlayer.jsx` | 新增 |
 | `web/src/components/AudioMeter.jsx` | 新增 |
-| `web/src/components/AppLayout.jsx` | 修改（新菜单项） |
-| `web/src/App.jsx` | 修改（/collect 路由） |
-| `web/src/pages/Config.jsx` | 修改（DATA_DIR 配置） |
+| `web/src/pages/MediaLibrary.jsx` | 新增 |
+| `web/src/components/VideoPlayer.jsx` | 新增 |
+| `web/src/components/AppLayout.jsx` | 修改（采集 + 媒体库菜单项） |
+| `web/src/App.jsx` | 修改（/collect、/media 路由） |
+| `web/src/pages/Config.jsx` | 修改（data_dir 配置 + 磁盘用量） |
 
 ---
 
@@ -372,13 +487,15 @@ Config 页新增：
 
 ### Phase 3.2：控制 + 存储配置
 5. C 端 `close_camera` 命令 + `ws_client.c`
-6. `DATA_DIR` 配置贯通各服务
+6. `shared/app_config.py` + `parrot.config.json`，贯通所有 PC 服务
 7. `/stream.mjpeg` 端点
 
-### Phase 3.3：Web 采集页
+### Phase 3.3：Web 采集页 + 媒体库
 8. `MjpegPlayer.jsx` + `AudioMeter.jsx`
 9. `Collect.jsx` 页面
-10. `Config.jsx` 更新 + 路由注册
+10. `services/web_backend/routers/media.py`（list/stream/thumbnail/delete，含 Range 支持）
+11. `MediaLibrary.jsx` + `VideoPlayer.jsx`
+12. `Config.jsx` 更新（data_dir + 磁盘用量）+ 路由注册
 
 ---
 
