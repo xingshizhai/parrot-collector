@@ -327,10 +327,17 @@ static void queue_response(const char *json)
 static const char *json_str(const char *json, const char *key, char *out, size_t out_sz)
 {
     char search[64];
-    snprintf(search, sizeof(search), "\"%s\":\"", key);
+    snprintf(search, sizeof(search), "\"%s\"", key);
     const char *p = strstr(json, search);
     if (!p) return NULL;
     p += strlen(search);
+    /* skip optional whitespace and colon */
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != ':') return NULL;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != '"') return NULL;
+    p++;
     const char *end = strchr(p, '"');
     if (!end) return NULL;
     size_t len = (size_t)(end - p);
@@ -343,10 +350,14 @@ static const char *json_str(const char *json, const char *key, char *out, size_t
 static int json_int(const char *json, const char *key, int defval)
 {
     char search[64];
-    snprintf(search, sizeof(search), "\"%s\":", key);
+    snprintf(search, sizeof(search), "\"%s\"", key);
     const char *p = strstr(json, search);
     if (!p) return defval;
     p += strlen(search);
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p != ':') return defval;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
     return atoi(p);
 }
 

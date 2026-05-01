@@ -65,7 +65,7 @@ class SharedState:
             logger.warning("No device connected, cannot send command: %s", cmd.get("cmd"))
             return False
         try:
-            await self._pi_websocket.send(json.dumps(cmd))
+            await self._pi_websocket.send(json.dumps(cmd, separators=(',', ':')))
             logger.debug("Sent command to device: %s", cmd.get("cmd"))
             return True
         except Exception as e:
@@ -111,6 +111,8 @@ class WSServer:
         self._recv_buffer = bytearray()  # reset per connection
         await self.state.notify()
         logger.info("Pi connected from %s", self.state.client_address)
+        # Query initial capture state from device
+        await self.state.send_command({"cmd": "get_status"})
 
         try:
             async for message in websocket:

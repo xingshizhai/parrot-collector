@@ -66,6 +66,9 @@ class SessionRecorder:
         self.audio_dropped = 0
         self.start_timestamp_ms: Optional[int] = None
 
+        # Latest decodable H.264 IDR frame (SPS+PPS+IDR) kept for live preview
+        self._last_iframe: Optional[bytes] = None
+
         # Register session in DB
         if self.db:
             self.db.create_session(
@@ -97,8 +100,29 @@ class SessionRecorder:
             stderr=subprocess.DEVNULL,
         )
 
+    @staticmethod
+    def _is_iframe(data: bytes) -> bool:
+        """Return True if the H.264 Annex-B data contains an IDR slice (type 5)."""
+        i = 0
+        while i < len(data) - 4:
+            if data[i:i+4] == b'\x00\x00\x00\x01':
+                nal_type = data[i+4] & 0x1F if i + 4 < len(data) else 0
+                if nal_type == 5:
+                    return True
+                i += 4
+            elif data[i:i+3] == b'\x00\x00\x01':
+                nal_type = data[i+3] & 0x1F if i + 3 < len(data) else 0
+                if nal_type == 5:
+                    return True
+                i += 3
+            else:
+                i += 1
+        return False
+
     def write_video(self, payload: bytes, timestamp_ms: int):
         """Write an H.264 NALU to FFmpeg stdin."""
+        if self._is_iframe(payload):
+            self._last_iframe = payload
         if self.ffmpeg and self.ffmpeg.stdin and self.ffmpeg.poll() is None:
             try:
                 self.ffmpeg.stdin.write(payload)
@@ -116,25 +140,23 @@ class SessionRecorder:
             self.audio_dropped += 1
 
     def extract_video_frame(self) -> Optional[bytes]:
-        """Extract the current video frame as JPEG for web preview.
-
-        Uses FFmpeg to grab the latest frame from the partially-written MP4.
-        Returns JPEG bytes or None if not available.
-        """
-        if not self.video_path.exists():
+        """Decode the latest buffered IDR frame to JPEG for web preview."""
+        if not self._last_iframe:
             return None
 
         try:
             result = subprocess.run(
                 [
                     FFMPEG_BIN, "-y",
-                    "-i", str(self.video_path),
+                    "-f", "h264",
+                    "-i", "pipe:0",
                     "-vframes", "1",
                     "-f", "image2",
                     "-c:v", "mjpeg",
                     "-q:v", "5",
                     "pipe:1",
                 ],
+                input=self._last_iframe,
                 capture_output=True,
                 timeout=5,
             )

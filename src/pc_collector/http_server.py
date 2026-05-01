@@ -236,6 +236,7 @@ async def handle_events(request: web.Request) -> web.StreamResponse:
     # Send initial state
     await conn.put("state", {
         "connected": state.connected,
+        "capturing": state.capturing,
         "audio_level": round(state.audio_level_db, 1),
         "session_id": state.session_id,
     })
@@ -264,6 +265,7 @@ async def _audio_level_pusher(app: web.Application):
 
         event_data = {
             "connected": state.connected,
+            "capturing": state.capturing,
             "audio_level": round(state.audio_level_db, 1),
             "session_id": state.session_id,
             "frame_count_video": state.total_video_frames,
