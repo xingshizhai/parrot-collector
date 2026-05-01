@@ -1,0 +1,206 @@
+# services/collector/ws_receiver.py
+"""PARROT v1 WebSocket 接收端。"""
+
+import asyncio
+import json
+import logging
+import math
+import struct
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import WebSocket, WebSocketDisconnect
+from shared.protocol import decode_frame, verify_crc, FrameType, HEADER_SIZE
+
+logger = logging.getLogger(__name__)
+
+
+class CollectorState:
+    def __init__(self):
+        self.connected = False
+        self.client_address: Optional[str] = None
+        self.session_id: Optional[str] = None
+        self.capturing = False
+        self.total_video_frames = 0
+        self.total_audio_frames = 0
+        self.audio_level_db: float = -60.0
+        self._ws: Optional[WebSocket] = None
+        self.recorder = None  # SessionRecorder instance
+
+
+state = CollectorState()
+
+
+async def send_command(cmd: dict) -> bool:
+    if state._ws is None:
+        return False
+    try:
+        await state._ws.send_text(json.dumps(cmd, separators=(",", ":")))
+        return True
+    except Exception:
+        return False
+
+
+async def handle_ws(
+    websocket: WebSocket,
+    output_dir: str,
+    db_factory,
+    broadcaster,
+    processor_url: str,
+):
+    import httpx
+    from services.collector.recorder import SessionRecorder
+
+    await websocket.accept()
+    state.connected = True
+    state.client_address = websocket.client.host if websocket.client else "unknown"
+    state._ws = websocket
+    recv_buf = bytearray()
+
+    await broadcaster.publish("connected", {"address": state.client_address})
+    await send_command({"cmd": "get_status"})
+    logger.info("Device connected from %s", state.client_address)
+
+    try:
+        while True:
+            try:
+                msg = await asyncio.wait_for(websocket.receive(), timeout=90.0)
+            except asyncio.TimeoutError:
+                logger.warning("WebSocket receive timeout")
+                break
+
+            if msg["type"] == "websocket.disconnect":
+                break
+
+            if "text" in msg:
+                await _handle_json(msg["text"], broadcaster)
+                continue
+
+            data = msg.get("bytes", b"")
+            if not data:
+                continue
+            recv_buf.extend(data)
+
+            while len(recv_buf) >= HEADER_SIZE:
+                payload_len = int.from_bytes(recv_buf[12:16], "big")
+                frame_total = HEADER_SIZE + payload_len
+                if len(recv_buf) < frame_total:
+                    break
+                frame_data = bytes(recv_buf[:frame_total])
+                del recv_buf[:frame_total]
+
+                if not verify_crc(frame_data):
+                    logger.debug("CRC fail, dropping frame")
+                    continue
+                try:
+                    frame = decode_frame(frame_data)
+                except ValueError:
+                    continue
+
+                if frame.frame_type == FrameType.CONTROL:
+                    await _handle_control(
+                        frame.payload, output_dir, db_factory,
+                        broadcaster, processor_url)
+                elif frame.frame_type == FrameType.VIDEO:
+                    state.total_video_frames += 1
+                    if state.recorder:
+                        state.recorder.write_video(frame.payload)
+                elif frame.frame_type == FrameType.AUDIO:
+                    state.total_audio_frames += 1
+                    if state.recorder:
+                        state.recorder.write_audio(frame.payload)
+                    samples = struct.unpack(f"<{len(frame.payload)//2}h", frame.payload)
+                    if samples:
+                        rms = (sum(s*s for s in samples) / len(samples)) ** 0.5
+                        state.audio_level_db = (
+                            20.0 * math.log10(rms / 32768.0) if rms > 0 else -100.0)
+
+    except WebSocketDisconnect:
+        pass
+    finally:
+        if state.recorder:
+            result = state.recorder.close()
+            if state.session_id:
+                _update_session_on_close(db_factory, state.session_id, result)
+                await broadcaster.publish("session_end", {
+                    "session_id": state.session_id,
+                    "video_frames": result["video_frames"],
+                })
+                # 录制结束后自动触发 processor 分析
+                try:
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        await client.post(
+                            f"{processor_url}/jobs/analyze",
+                            json={"session_id": state.session_id})
+                    logger.info("Triggered processor analyze for %s", state.session_id)
+                except Exception as e:
+                    logger.warning("Failed to trigger processor: %s", e)
+            state.recorder = None
+
+        state.connected = False
+        state.capturing = False
+        state._ws = None
+        await broadcaster.publish("disconnected", {"address": state.client_address})
+        logger.info("Device disconnected")
+
+
+def _update_session_on_close(db_factory, session_id: str, result: dict):
+    from shared.db import RecordingSession
+    with db_factory() as db_sess:
+        sess = db_sess.get(RecordingSession, session_id)
+        if sess:
+            sess.end_time = datetime.now(timezone.utc).isoformat()
+            sess.video_frames = result["video_frames"]
+            sess.audio_frames = result["audio_frames"]
+            sess.file_mp4 = result["file_mp4"]
+            sess.file_wav = result["file_wav"]
+            sess.process_status = "pending"
+            db_sess.commit()
+
+
+async def _handle_json(text: str, broadcaster):
+    try:
+        msg = json.loads(text)
+    except json.JSONDecodeError:
+        return
+    cmd = msg.get("cmd")
+    if cmd == "status_report":
+        state.capturing = msg.get("capturing", state.capturing)
+    elif cmd == "capture_started":
+        state.capturing = True
+    elif cmd == "capture_stopped":
+        state.capturing = False
+    await broadcaster.publish("device_status", {
+        "capturing": state.capturing, "cmd": cmd})
+
+
+async def _handle_control(payload: bytes, output_dir, db_factory, broadcaster, processor_url):
+    from shared.db import RecordingSession
+    from services.collector.recorder import SessionRecorder
+    try:
+        msg = json.loads(payload.decode())
+    except Exception:
+        return
+    cmd = msg.get("cmd")
+
+    if cmd == "start_session":
+        config = msg.get("config", {})
+        session_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        state.session_id = session_id
+        state.recorder = SessionRecorder(
+            output_dir, session_id,
+            resolution=config.get("resolution", "1280x720"),
+            audio_format=config.get("audio_format", "32kHz/16bit/stereo"))
+        with db_factory() as db_sess:
+            db_sess.add(RecordingSession(
+                session_id=session_id,
+                start_time=datetime.now(timezone.utc).isoformat(),
+                resolution=config.get("resolution", "1280x720"),
+                audio_format=config.get("audio_format", "32kHz/16bit/stereo"),
+                process_status="pending"))
+            db_sess.commit()
+        await broadcaster.publish("session_start", {"session_id": session_id})
+        logger.info("Recording session started: %s", session_id)
+
+    elif cmd == "heartbeat":
+        await broadcaster.publish("heartbeat", {"uptime_ms": msg.get("uptime_ms")})
