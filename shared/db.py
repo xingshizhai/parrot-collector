@@ -10,6 +10,7 @@ from sqlalchemy import (
     Boolean, Column, DateTime, Float, Integer,
     String, Text, create_engine, event, text
 )
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 
@@ -30,8 +31,8 @@ class RecordingSession(Base):
     __tablename__ = "sessions"
     session_id     = Column(String, primary_key=True)
     device_id      = Column(String)
-    start_time     = Column(String)
-    end_time       = Column(String)
+    start_time     = Column(String)   # ISO8601 格式字符串，如 "2026-05-01T00:00:00+00:00"
+    end_time       = Column(String)   # ISO8601 格式字符串
     duration_ms    = Column(Integer)
     video_frames   = Column(Integer, default=0)
     audio_frames   = Column(Integer, default=0)
@@ -97,7 +98,7 @@ def make_engine(db_path: str):
     # WAL 模式，多进程并发读
     @event.listens_for(engine, "connect")
     def set_wal(conn, _):
-        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA journal_mode=WAL")  # conn 是 DBAPI 层 sqlite3.Connection，不需要 text()
     return engine
 
 
@@ -115,7 +116,7 @@ def init_db(engine):
             try:
                 conn.execute(text(f"ALTER TABLE sessions ADD COLUMN {col} {ddl}"))
                 conn.commit()
-            except Exception:
+            except OperationalError:
                 pass  # 列已存在
         # 兼容旧 segments 表
         for col, ddl in [
