@@ -8,14 +8,14 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -pthread")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LWS REQUIRED libwebsockets)
 pkg_check_modules(ALSA REQUIRED alsa)
-pkg_check_modules(MPP librockchip_mpp)  # Rockchip MPP hardware encoder
+pkg_check_modules(MPP rockchip_mpp)  # Rockchip MPP hardware encoder
 
 # Include directories
 include_directories(src/rk_collector)
 include_directories(${LWS_INCLUDE_DIRS})
 include_directories(${ALSA_INCLUDE_DIRS})
 if(MPP_FOUND)
-    include_directories(${MPP_INCLUDE_DIRS})
+    include_directories(${MPP_INCLUDE_DIRS} ${MPP_INCLUDE_DIRS}/rockchip)
 endif()
 
 # Source files

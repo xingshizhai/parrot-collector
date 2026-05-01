@@ -3,10 +3,10 @@
 #include <string.h>
 #include "mpp_encoder.h"
 
-#include "rk_mpi.h"
-#include "mpp_frame.h"
-#include "mpp_buffer.h"
-#include "mpp_packet.h"
+#include "rockchip/rk_mpi.h"
+#include "rockchip/mpp_frame.h"
+#include "rockchip/mpp_buffer.h"
+#include "rockchip/mpp_packet.h"
 
 /* Internal context */
 struct mpp_encoder_ctx {
@@ -15,7 +15,6 @@ struct mpp_encoder_ctx {
     MppBufferGroup  frm_group;   /* input frame buffers */
     MppBufferGroup  pkt_group;   /* output packet buffers */
     MppBuffer       frm_buf;     /* current input buffer */
-    MppPacket       packet;      /* current output packet */
     MppFrame        frame;       /* reusable MppFrame */
     uint8_t        *pkt_buf;     /* internal packet buffer for caller */
     size_t          pkt_buf_sz;
@@ -133,40 +132,36 @@ mpp_encoder_ctx_t *mpp_encoder_create(int width, int height, int fps,
         goto fail;
     }
 
-    /* Set resolution */
-    ret = mpp_enc_cfg_set_s32(cfg, "prep:width", width);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "prep:height", height);
-    /* For YUV420SP: hor_stride = width, ver_stride = height */
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "prep:hor_stride", is_yuv420(fmt) ? width : width * 2);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "prep:ver_stride", height);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:quality", MPP_ENC_RC_QUALITY_BETTER);
+#define CFG_SET(key, val) do { \
+    MPP_RET _r = mpp_enc_cfg_set_s32(cfg, key, val); \
+    if (_r != MPP_OK) { fprintf(stderr, "mpp_encoder: cfg set '%s'=%d failed (%d)\n", key, (int)(val), _r); ret = _r; goto cfg_apply; } \
+} while(0)
 
-    /* Rate control: CBR */
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:mode", MPP_ENC_RC_MODE_CBR);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:bps_target", bitrate_bps);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:bps_max", bitrate_bps * 11 / 10);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:bps_min", bitrate_bps * 9 / 10);
+    CFG_SET("prep:width",      width);
+    CFG_SET("prep:height",     height);
+    CFG_SET("prep:hor_stride", is_yuv420(fmt) ? width : width * 2);
+    CFG_SET("prep:ver_stride", height);
+    CFG_SET("rc:mode",         MPP_ENC_RC_MODE_CBR);
+    CFG_SET("rc:bps_target",   bitrate_bps);
+    CFG_SET("rc:bps_max",      bitrate_bps * 11 / 10);
+    CFG_SET("rc:bps_min",      bitrate_bps * 9 / 10);
+    CFG_SET("rc:fps_in_flex",  0);
+    CFG_SET("rc:fps_in_num",   fps);
+    CFG_SET("rc:fps_in_denom", 1);
+    CFG_SET("rc:fps_out_num",  fps);
+    CFG_SET("rc:fps_out_denom",1);
+    CFG_SET("rc:gop",          ctx->gop);
+    if (codec == MPP_ENCODER_H264)
+        CFG_SET("h264:profile", 100);
 
-    /* Frame rate */
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:fps_in_flex", 0);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:fps_in_num", fps);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:fps_in_denom", 1);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:fps_out_num", fps);
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:fps_out_denom", 1);
-
-    /* GOP size */
-    if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "rc:gop", ctx->gop);
-
-    /* H.264 profile */
-    if (codec == MPP_ENCODER_H264) {
-        if (ret == MPP_OK) ret = mpp_enc_cfg_set_s32(cfg, "h264:profile", MPP_VIDEO_PROFILE_AVC_HIGH);
-    }
-
-    /* Apply configuration */
+cfg_apply:
     if (ret == MPP_OK) {
         ret = ctx->mpi->control(ctx->mpp_ctx, MPP_ENC_SET_CFG, cfg);
+        if (ret != MPP_OK)
+            fprintf(stderr, "mpp_encoder: MPP_ENC_SET_CFG failed (%d)\n", ret);
     }
     mpp_enc_cfg_deinit(cfg);
+#undef CFG_SET
 
     if (ret != MPP_OK) {
         fprintf(stderr, "mpp_encoder: failed to set encoder config (%d)\n", ret);
@@ -177,7 +172,7 @@ mpp_encoder_ctx_t *mpp_encoder_create(int width, int height, int fps,
     MppEncSliceSplit split_cfg;
     memset(&split_cfg, 0, sizeof(split_cfg));
     split_cfg.split_mode = MPP_ENC_SPLIT_BY_BYTE;
-    split_cfg.split_size = 1500; /* MTU-sized NALU fragments for network streaming */
+    split_cfg.split_arg = 1500; /* MTU-sized NALU fragments for network streaming */
     ctx->mpi->control(ctx->mpp_ctx, MPP_ENC_SET_SPLIT, &split_cfg);
 
     /* Create reusable MppFrame */
@@ -191,13 +186,6 @@ mpp_encoder_ctx_t *mpp_encoder_create(int width, int height, int fps,
     mpp_frame_set_hor_stride(ctx->frame, is_yuv420(fmt) ? width : width * 2);
     mpp_frame_set_ver_stride(ctx->frame, height);
     mpp_frame_set_fmt(ctx->frame, get_mpp_format(fmt));
-
-    /* Create reusable MppPacket for output */
-    ret = mpp_packet_init(&ctx->packet, ctx->pkt_buf, ctx->pkt_buf_sz);
-    if (ret != MPP_OK) {
-        fprintf(stderr, "mpp_encoder: mpp_packet_init failed (%d)\n", ret);
-        goto fail;
-    }
 
     fprintf(stderr, "mpp: encoder created %dx%d %s @%dbps fps=%d\n",
             width, height,
@@ -219,7 +207,6 @@ void mpp_encoder_destroy(mpp_encoder_ctx_t *ctx)
         mpp_destroy(ctx->mpp_ctx);
     }
     if (ctx->frame) mpp_frame_deinit(&ctx->frame);
-    if (ctx->packet) mpp_packet_deinit(&ctx->packet);
     if (ctx->frm_buf) mpp_buffer_put(ctx->frm_buf);
     free(ctx->pkt_buf);
     free(ctx);
@@ -258,36 +245,29 @@ int mpp_encoder_encode(mpp_encoder_ctx_t *ctx,
         return -1;
     }
 
-    /* Get encoded packet */
-    ret = ctx->mpi->encode_get_packet(ctx->mpp_ctx, &ctx->packet);
-    if (ret != MPP_OK) {
+    /* Get encoded packet — encoder manages packet memory internally */
+    MppPacket packet = NULL;
+    ret = ctx->mpi->encode_get_packet(ctx->mpp_ctx, &packet);
+    if (ret != MPP_OK || !packet) {
         fprintf(stderr, "mpp_encoder: encode_get_packet failed (%d)\n", ret);
         return -1;
     }
 
     /* Extract NALU data */
-    const uint8_t *ptr = (const uint8_t *)mpp_packet_get_pos(ctx->packet);
-    size_t pkt_len = mpp_packet_get_length(ctx->packet);
+    const uint8_t *ptr = (const uint8_t *)mpp_packet_get_pos(packet);
+    size_t pkt_len = mpp_packet_get_length(packet);
 
-    /* Copy to internal buffer (packet buffer may be overwritten next call) */
     if (pkt_len > ctx->pkt_buf_sz) {
         fprintf(stderr, "mpp_encoder: encoded frame too large (%zu > %zu)\n",
                 pkt_len, ctx->pkt_buf_sz);
+        mpp_packet_deinit(&packet);
         return -1;
     }
     memcpy(ctx->pkt_buf, ptr, pkt_len);
-
     *out = ctx->pkt_buf;
     *out_len = pkt_len;
 
-    /* Release the packet so encoder can re-use it */
-    mpp_packet_deinit(ctx->packet);
-    ret = mpp_packet_init(&ctx->packet, ctx->pkt_buf, ctx->pkt_buf_sz);
-    if (ret != MPP_OK) {
-        fprintf(stderr, "mpp_encoder: failed to re-init packet (%d)\n", ret);
-        return -1;
-    }
-
+    mpp_packet_deinit(&packet);
     return 0;
 }
 

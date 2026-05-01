@@ -16,6 +16,7 @@
 #include "mpp_encoder.h"
 
 extern volatile int g_running;
+extern volatile int g_capture_enabled;
 
 #define NUM_BUFFERS 4
 
