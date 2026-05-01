@@ -1,0 +1,59 @@
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
+from shared.db import get_session_factory, Segment
+from services.web_backend.config import config
+
+router = APIRouter(prefix="/api/segments", tags=["segments"])
+_db_factory = None
+
+
+def _get_db():
+    global _db_factory
+    if _db_factory is None:
+        _db_factory = get_session_factory(config.db_path)
+    return _db_factory
+
+
+@router.get("")
+def list_segments(session_id: str = None, label: str = None,
+                  page: int = 1, limit: int = 50):
+    offset = (page - 1) * limit
+    with _get_db()() as s:
+        q = s.query(Segment)
+        if session_id:
+            q = q.filter(Segment.session_id == session_id)
+        if label:
+            q = q.filter(Segment.label == label)
+        rows = q.order_by(Segment.start_ms).offset(offset).limit(limit).all()
+        return {"segments": [_seg(r) for r in rows]}
+
+
+@router.post("/{segment_id}/label")
+def set_label(segment_id: str, body: dict):
+    label = body.get("label")
+    if not label:
+        return JSONResponse({"error": "label required"}, status_code=400)
+    with _get_db()() as s:
+        seg = s.get(Segment, segment_id)
+        if not seg:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        seg.label            = label
+        seg.label_source     = "human"
+        seg.label_confidence = 1.0
+        seg.reviewed         = True
+        s.commit()
+    return {"ok": True, "segment_id": segment_id, "label": label}
+
+
+def _seg(s: Segment) -> dict:
+    return {
+        "segment_id":       s.segment_id,
+        "session_id":       s.session_id,
+        "start_ms":         s.start_ms,
+        "end_ms":           s.end_ms,
+        "duration_ms":      s.duration_ms,
+        "label":            s.label,
+        "label_source":     s.label_source,
+        "label_confidence": s.label_confidence,
+        "reviewed":         s.reviewed,
+    }
