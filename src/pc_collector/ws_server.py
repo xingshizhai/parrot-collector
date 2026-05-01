@@ -39,6 +39,11 @@ class SharedState:
         self.db: Optional[ParrotDB] = None
         self._subscribers: list = []
 
+        # Bidirectional control: reference to the Pi's websocket
+        self._pi_websocket = None
+        self.capturing: bool = False  # whether RK3568 is actively capturing
+        self.device_config: dict = {}  # last known device config
+
     def subscribe(self, callback):
         """Register a callback for state change notifications."""
         self._subscribers.append(callback)
@@ -50,6 +55,22 @@ class SharedState:
                 await cb(self)
             except Exception:
                 logger.exception("Subscriber callback failed")
+
+    async def send_command(self, cmd: dict) -> bool:
+        """Send a JSON control command to the RK3568 collector.
+
+        Returns True if the command was sent, False if no device is connected.
+        """
+        if self._pi_websocket is None:
+            logger.warning("No device connected, cannot send command: %s", cmd.get("cmd"))
+            return False
+        try:
+            await self._pi_websocket.send(json.dumps(cmd))
+            logger.debug("Sent command to device: %s", cmd.get("cmd"))
+            return True
+        except Exception as e:
+            logger.error("Failed to send command to device: %s", e)
+            return False
 
 
 class WSServer:
@@ -86,6 +107,7 @@ class WSServer:
         """Handle a single Pi connection."""
         self.state.connected = True
         self.state.client_address = websocket.remote_address[0]
+        self.state._pi_websocket = websocket  # store for bidirectional commands
         self._recv_buffer = bytearray()  # reset per connection
         await self.state.notify()
         logger.info("Pi connected from %s", self.state.client_address)
@@ -93,7 +115,8 @@ class WSServer:
         try:
             async for message in websocket:
                 if isinstance(message, str):
-                    logger.warning("Received text frame, expected binary")
+                    # JSON control response from RK3568
+                    await self._handle_device_response(message)
                     continue
 
                 self.state.last_frame_time = datetime.now(timezone.utc)
@@ -136,7 +159,40 @@ class WSServer:
                 self.state.recorder = None
             self.state.connected = False
             self.state.client_address = None
+            self.state._pi_websocket = None
+            self.state.capturing = False
             await self.state.notify()
+
+    async def _handle_device_response(self, message: str):
+        """Handle a JSON control response from the RK3568 device."""
+        try:
+            msg = json.loads(message)
+        except json.JSONDecodeError as e:
+            logger.warning("Invalid JSON from device: %s", e)
+            return
+
+        cmd = msg.get("cmd")
+        if cmd == "capture_started":
+            self.state.capturing = True
+            logger.info("Device started capture")
+        elif cmd == "capture_stopped":
+            self.state.capturing = False
+            logger.info("Device stopped capture")
+        elif cmd == "config_ack":
+            ok = msg.get("ok", False)
+            errors = msg.get("errors", [])
+            self.state.device_config["last_config_ack"] = {"ok": ok, "errors": errors}
+            logger.info("Device config ack: ok=%s, errors=%s", ok, errors)
+        elif cmd == "status_report":
+            self.state.capturing = msg.get("capturing", self.state.capturing)
+            self.state.device_config.update(msg)
+            logger.debug("Device status report: %s", msg)
+        elif cmd == "heartbeat_ack":
+            logger.debug("Device heartbeat ack: uptime=%s ms", msg.get("uptime_ms"))
+        else:
+            logger.warning("Unknown device response: %s", cmd)
+
+        await self.state.notify()
 
     async def _process_frame(self, frame: ParrotFrame):
         """Route a parsed frame to the appropriate handler."""

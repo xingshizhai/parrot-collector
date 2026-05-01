@@ -2,14 +2,23 @@
 
 import json
 import os
+import shutil
 import subprocess
 import wave
-import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
 from tools.common.db import ParrotDB
+
+# Detect FFmpeg binary path (supports FFMPEG_BIN env var override)
+FFMPEG_BIN = os.environ.get("FFMPEG_BIN", "ffmpeg")
+if not shutil.which(FFMPEG_BIN):
+    # Fallback: try common Windows paths
+    for candidate in [r"C:\ffmpeg\bin\ffmpeg.exe", r"C:\Program Files\ffmpeg\ffmpeg.exe"]:
+        if shutil.which(candidate):
+            FFMPEG_BIN = candidate
+            break
 
 
 class SessionRecorder:
@@ -68,9 +77,14 @@ class SessionRecorder:
 
     def _start_ffmpeg(self):
         """Start FFmpeg subprocess for H.264 → MP4 muxing."""
+        if not shutil.which(FFMPEG_BIN):
+            raise RuntimeError(
+                f"FFmpeg not found at '{FFMPEG_BIN}'. "
+                "Install FFmpeg or set FFMPEG_BIN environment variable."
+            )
         cmd = [
-            "ffmpeg", "-y",
-            "-f", "mjpeg",
+            FFMPEG_BIN, "-y",
+            "-f", "h264",
             "-i", "pipe:0",
             "-c:v", "copy",
             "-movflags", "+faststart",
@@ -113,7 +127,7 @@ class SessionRecorder:
         try:
             result = subprocess.run(
                 [
-                    "ffmpeg", "-y",
+                    FFMPEG_BIN, "-y",
                     "-i", str(self.video_path),
                     "-vframes", "1",
                     "-f", "image2",

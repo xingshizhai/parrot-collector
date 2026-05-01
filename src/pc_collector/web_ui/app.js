@@ -8,7 +8,9 @@
     var sessionId    = document.getElementById("session-id");
     var clientAddr   = document.getElementById("client-addr");
     var uptimeEl     = document.getElementById("uptime");
-    var btnRecord    = document.getElementById("btn-record");
+    var btnStart     = document.getElementById("btn-start");
+    var btnStop      = document.getElementById("btn-stop");
+    var deviceCapturing = document.getElementById("device-capturing");
     var statVideo    = document.getElementById("stat-video");
     var statAudio    = document.getElementById("stat-audio");
     var statLevel    = document.getElementById("stat-level");
@@ -36,7 +38,6 @@
         evtSource.onerror = function () {
             isConnected = false;
             updateStatusUI(false);
-            // Browser auto-reconnects; just update indicator
         };
 
         evtSource.onopen = function () {
@@ -71,11 +72,27 @@
             statAudio.textContent = data.frame_count_audio.toLocaleString();
         }
 
-        // Enable record button when connected
-        btnRecord.disabled = !data.connected;
+        // Device capture status
+        if (data.capturing !== undefined) {
+            deviceCapturing.textContent = data.capturing ? "Capturing" : "Idle";
+            deviceCapturing.style.color = data.capturing ? "var(--accent-green)" : "var(--text-secondary)";
+        }
+
+        // Enable control buttons when connected
         if (data.connected) {
-            btnRecord.textContent = "Start Recording";
-            btnRecord.classList.remove("recording");
+            btnStart.disabled = false;
+            btnStop.disabled = false;
+            if (data.capturing) {
+                btnStart.disabled = true;
+                btnStop.disabled = false;
+            } else {
+                btnStart.disabled = false;
+                btnStop.disabled = true;
+            }
+        } else {
+            btnStart.disabled = true;
+            btnStop.disabled = true;
+            deviceCapturing.textContent = "--";
         }
     }
 
@@ -91,13 +108,80 @@
         }
     }
 
+    // ── Device control ──────────────────────────────────────────────────
+    function sendControl(cmd) {
+        fetch("/api/control", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(cmd),
+        })
+        .then(function (resp) { return resp.json(); })
+        .then(function (data) {
+            if (data.error) {
+                alert("Error: " + data.error);
+            }
+        })
+        .catch(function (err) {
+            alert("Failed to send command: " + err.message);
+        });
+    }
+
+    function sendConfig(config) {
+        fetch("/api/config", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(config),
+        })
+        .then(function (resp) { return resp.json(); })
+        .then(function (data) {
+            if (data.error) {
+                alert("Error: " + data.error);
+            } else {
+                alert("Configuration applied successfully");
+                closeConfig();
+            }
+        })
+        .catch(function (err) {
+            alert("Failed to apply config: " + err.message);
+        });
+    }
+
+    btnStart.addEventListener("click", function () {
+        sendControl({ cmd: "start_capture" });
+    });
+
+    btnStop.addEventListener("click", function () {
+        sendControl({ cmd: "stop_capture" });
+    });
+
+    // ── Config modal ────────────────────────────────────────────────────
+    document.getElementById("btn-config").addEventListener("click", function () {
+        document.getElementById("config-modal").style.display = "flex";
+    });
+
+    window.closeConfig = function () {
+        document.getElementById("config-modal").style.display = "none";
+    };
+
+    document.getElementById("config-form").addEventListener("submit", function (e) {
+        e.preventDefault();
+        var config = {
+            width:   parseInt(document.getElementById("cfg-width").value),
+            height:  parseInt(document.getElementById("cfg-height").value),
+            fps:     parseInt(document.getElementById("cfg-fps").value),
+            bitrate: parseInt(document.getElementById("cfg-bitrate").value),
+            codec:   document.getElementById("cfg-codec").value,
+            fmt:     document.getElementById("cfg-fmt").value,
+        };
+        sendConfig(config);
+    });
+
     // ── Waveform drawing ────────────────────────────────────────────────
     function drawWaveform() {
         var w = canvas.width;
         var h = canvas.height;
         var dpr = window.devicePixelRatio || 1;
 
-        // Size canvas for HiDPI
         var rect = canvas.getBoundingClientRect();
         canvas.width  = rect.width * dpr;
         canvas.height = rect.height * dpr;
@@ -105,11 +189,9 @@
         w = rect.width;
         h = rect.height;
 
-        // Background
         ctx.fillStyle = "#0d1117";
         ctx.fillRect(0, 0, w, h);
 
-        // Grid lines
         ctx.strokeStyle = "#21262d";
         ctx.lineWidth = 1;
         for (var y = 0; y < 5; y++) {
@@ -120,7 +202,6 @@
             ctx.stroke();
         }
 
-        // dB labels
         ctx.fillStyle = "#484f58";
         ctx.font = "10px monospace";
         ctx.fillText("0 dB", 4, 12);
@@ -128,17 +209,15 @@
 
         if (audioHistory.length < 2) return;
 
-        // Bar-style waveform
         var barW = Math.max(2, (w / MAX_HISTORY) - 1);
-        var dBRange = 60;  // 0 to -60
+        var dBRange = 60;
 
         for (var i = 0; i < audioHistory.length; i++) {
             var sample = audioHistory[i];
-            var norm = Math.max(0, (sample.level + 60) / 60); // 0..1
+            var norm = Math.max(0, (sample.level + 60) / 60);
             var barH = norm * (h - 20);
             var x = (w / MAX_HISTORY) * i;
 
-            // Color gradient: green (loud) → yellow → red (quiet)
             var r, g;
             if (norm > 0.6) {
                 r = Math.floor(63 + (255 - 63) * (1 - norm) / 0.4);
@@ -228,6 +307,10 @@
                 if (typeof data.audio_level_dbfs === "number") {
                     statLevel.textContent = data.audio_level_dbfs.toFixed(1) + " dBFS";
                 }
+                if (data.capturing !== undefined) {
+                    deviceCapturing.textContent = data.capturing ? "Capturing" : "Idle";
+                    deviceCapturing.style.color = data.capturing ? "var(--accent-green)" : "var(--text-secondary)";
+                }
             });
     }
 
@@ -243,9 +326,7 @@
     fetchSessions();
     connectSSE();
     setInterval(fetchPreview, 2000);
-    setInterval(fetchSessions, 30000);  // refresh sessions every 30s
-    drawWaveform();  // initial blank canvas
-
-    // Handle resize for canvas
+    setInterval(fetchSessions, 30000);
+    drawWaveform();
     window.addEventListener("resize", drawWaveform);
 })();

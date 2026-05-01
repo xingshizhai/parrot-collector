@@ -10,6 +10,7 @@
 #include "ws_queue.h"
 
 extern volatile int g_running;
+extern volatile int g_capture_enabled;
 
 static snd_pcm_t *pcm_handle = NULL;
 static uint16_t audio_seq = 0;
@@ -150,6 +151,10 @@ void *audio_capture_thread(void *arg) {
                               : DEFAULT_AUDIO_FRAMES_PER_READ;
 
     while (g_running) {
+        if (!g_capture_enabled) {
+            usleep(100000);
+            continue;
+        }
         if (audio_read_chunk(frames_per_read) < 0) {
             if (!g_running) break;
             usleep(100000);

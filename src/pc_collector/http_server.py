@@ -50,6 +50,73 @@ class SSEConnection:
 
 
 # ---------------------------------------------------------------------------
+# Control endpoints (PC → RK3568)
+# ---------------------------------------------------------------------------
+
+async def handle_control(request: web.Request) -> web.Response:
+    """POST /api/control — send control command to RK3568 device.
+
+    Body: JSON with "cmd" field.
+    Supported commands: start_capture, stop_capture, get_status, heartbeat_req
+    """
+    state: SharedState = request.app["shared_state"]
+
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    cmd = body.get("cmd")
+    if not cmd:
+        return web.json_response({"error": "Missing 'cmd' field"}, status=400)
+
+    # Commands that only go to device
+    if cmd in ("start_capture", "stop_capture", "get_status", "heartbeat_req"):
+        ok = await state.send_command(body)
+        if not ok:
+            return web.json_response({"error": "Device not connected"}, status=503)
+        return web.json_response({"ok": True, "cmd": cmd})
+
+    return web.json_response({"error": f"Unknown command: {cmd}"}, status=400)
+
+
+async def handle_config(request: web.Request) -> web.Response:
+    """POST /api/config — send configuration update to RK3568 device.
+
+    Body: JSON with optional fields:
+      width, height, fps, bitrate, codec ("h264"/"h265"), fmt ("nv12"/"yuyv")
+    """
+    state: SharedState = request.app["shared_state"]
+
+    try:
+        body = await request.json()
+    except json.JSONDecodeError:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    # Build the set_config command
+    cmd = {"cmd": "set_config"}
+    if "width" in body:
+        cmd["width"] = int(body["width"])
+    if "height" in body:
+        cmd["height"] = int(body["height"])
+    if "fps" in body:
+        cmd["fps"] = int(body["fps"])
+    if "bitrate" in body:
+        cmd["bitrate"] = int(body["bitrate"])
+    if "codec" in body:
+        cmd["codec"] = body["codec"]
+    if "fmt" in body:
+        cmd["fmt"] = body["fmt"]
+
+    ok = await state.send_command(cmd)
+    if not ok:
+        return web.json_response({"error": "Device not connected"}, status=503)
+
+    state.device_config.update({k: v for k, v in cmd.items() if k != "cmd"})
+    return web.json_response({"ok": True, "config": cmd})
+
+
+# ---------------------------------------------------------------------------
 # Route handlers
 # ---------------------------------------------------------------------------
 
@@ -91,6 +158,8 @@ async def handle_status(request: web.Request) -> web.Response:
         "frame_count_audio": state.total_audio_frames,
         "uptime_s": round(uptime, 1),
         "last_heartbeat": state.last_heartbeat.isoformat() if state.last_heartbeat else None,
+        "capturing": state.capturing,
+        "device_config": state.device_config,
     }
     return web.json_response(payload)
 
@@ -238,6 +307,8 @@ def create_http_app(
     app.router.add_get("/api/status", handle_status)
     app.router.add_get("/api/sessions", handle_sessions)
     app.router.add_get("/api/preview.jpg", handle_preview)
+    app.router.add_post("/api/control", handle_control)
+    app.router.add_post("/api/config", handle_config)
 
     # SSE
     app.router.add_get("/events", handle_events)

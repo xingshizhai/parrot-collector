@@ -21,6 +21,8 @@ typedef struct {
     collector_config_t *config;
 } ws_thread_ctx_t;
 
+/* Global capture enable flag (default: capturing on boot) */
+volatile int g_capture_enabled = 1;
 volatile int g_running = 1;
 
 static void signal_handler(int sig) {

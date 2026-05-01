@@ -4,6 +4,7 @@ import asyncio
 import signal
 import logging
 import sys
+import platform
 from pathlib import Path
 
 import aiohttp
@@ -67,8 +68,14 @@ async def main():
     # 7. Wait for shutdown signal
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop_event.set)
+
+    if platform.system() == "Windows":
+        # Windows: only SIGINT (Ctrl+C) is supported
+        loop.add_signal_handler(signal.SIGINT, stop_event.set)
+    else:
+        # Unix: SIGINT (Ctrl+C) + SIGTERM (systemd/kill)
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop_event.set)
 
     await stop_event.wait()
     logger.info("Shutdown signal received")

@@ -32,12 +32,22 @@
             </div>
 
             <div class="controls">
-                <button id="btn-record" class="btn btn-record" disabled>
-                    Start Recording
+                <button id="btn-start" class="btn btn-start" disabled>
+                    Start Capture
+                </button>
+                <button id="btn-stop" class="btn btn-stop" disabled>
+                    Stop Capture
                 </button>
                 <button id="btn-config" class="btn btn-secondary">
                     Configuration
                 </button>
+            </div>
+
+            <div class="device-status">
+                <div class="detail-row">
+                    <span class="label">Device</span>
+                    <span class="value" id="device-capturing">--</span>
+                </div>
             </div>
 
             <div class="stats-group">
@@ -97,6 +107,50 @@
                 </tbody>
             </table>
         </section>
+    </div>
+
+    <!-- Config modal -->
+    <div id="config-modal" class="modal" style="display:none;">
+        <div class="modal-backdrop" onclick="closeConfig()"></div>
+        <div class="modal-content">
+            <h2>Device Configuration</h2>
+            <form id="config-form">
+                <div class="form-row">
+                    <label for="cfg-width">Width</label>
+                    <input type="number" id="cfg-width" value="1920" min="320" max="3840">
+                </div>
+                <div class="form-row">
+                    <label for="cfg-height">Height</label>
+                    <input type="number" id="cfg-height" value="1080" min="240" max="2160">
+                </div>
+                <div class="form-row">
+                    <label for="cfg-fps">FPS</label>
+                    <input type="number" id="cfg-fps" value="30" min="1" max="60">
+                </div>
+                <div class="form-row">
+                    <label for="cfg-bitrate">Bitrate (kbps)</label>
+                    <input type="number" id="cfg-bitrate" value="2000" min="500" max="20000">
+                </div>
+                <div class="form-row">
+                    <label for="cfg-codec">Codec</label>
+                    <select id="cfg-codec">
+                        <option value="h264">H.264</option>
+                        <option value="h265">H.265</option>
+                    </select>
+                </div>
+                <div class="form-row">
+                    <label for="cfg-fmt">Format</label>
+                    <select id="cfg-fmt">
+                        <option value="nv12">NV12</option>
+                        <option value="yuyv">YUYV</option>
+                    </select>
+                </div>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-start">Apply</button>
+                    <button type="button" class="btn btn-secondary" onclick="closeConfig()">Cancel</button>
+                </div>
+            </form>
+        </div>
     </div>
 
     <script src="/static/app.js"></script>
