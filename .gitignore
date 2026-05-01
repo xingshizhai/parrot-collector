@@ -37,3 +37,8 @@ models/
 # Claude Code
 .superpowers/
 MEMORY.md
+web/dist/
+web/node_modules/
+.superpowers/
+__pycache__/
+*.pyc
