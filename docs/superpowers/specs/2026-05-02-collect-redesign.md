@@ -156,40 +156,113 @@ class FrameType(IntEnum):
 
 ## 4. 可配置数据目录
 
-### 4.1 环境变量
+### 4.1 统一配置文件
 
-| 服务 | 变量 | 默认值 |
-|------|------|--------|
-| collector-service | `DATA_DIR` | `./recordings` |
-| processor-service | `DATA_DIR` | `./recordings` |
-| web-backend | `DATA_DIR` | `./recordings` |
+所有 PC 端服务共享一个配置文件 `parrot.config.json`，位于项目根目录。
+**不使用环境变量**（移除现有 `os.environ.get("DATA_DIR")` 写法）。
 
-### 4.2 存储路径规则
+```json
+// parrot.config.json（示例）
+{
+  "data_dir": "./recordings",
+  "collector_url": "http://localhost:8100",
+  "processor_url": "http://localhost:8101",
+  "training_url":  "http://192.168.1.88:8200",
+  "llm_url":       "http://192.168.1.88:8201"
+}
+```
+
+默认值（文件不存在时）：`data_dir = "./recordings"`。
+
+### 4.2 shared/app_config.py — 统一配置模块
+
+现有 `services/web_backend/config.py` 升级并移入 `shared/`，供所有服务导入：
+
+```python
+# shared/app_config.py
+import dataclasses, json, os
+from pathlib import Path
+
+CONFIG_PATH = Path(__file__).parent.parent / "parrot.config.json"
+
+@dataclasses.dataclass
+class AppConfig:
+    data_dir:       str = "./recordings"
+    collector_url:  str = "http://localhost:8100"
+    processor_url:  str = "http://localhost:8101"
+    training_url:   str = "http://192.168.1.88:8200"
+    llm_url:        str = "http://192.168.1.88:8201"
+
+def load_config() -> AppConfig:
+    cfg = AppConfig()
+    if CONFIG_PATH.exists():
+        data = json.loads(CONFIG_PATH.read_text())
+        for k, v in data.items():
+            if hasattr(cfg, k):
+                setattr(cfg, k, v)
+    return cfg
+
+def save_config(cfg: AppConfig):
+    CONFIG_PATH.write_text(json.dumps(dataclasses.asdict(cfg), indent=2))
+
+config = load_config()
+```
+
+各服务导入方式：
+```python
+from shared.app_config import config
+data_dir = config.data_dir
+```
+
+### 4.3 存储路径规则
 
 ```
-$DATA_DIR/
+{data_dir}/
   YYYY/MM/DD/
     parrot_<session_id>.mp4    # 最终文件（含 A/V）
     parrot_<session_id>.json   # 元数据
     segments/<session_id>/     # 切割片段（processor 写入）
-models/                        # 训练模型（training 写入）
+{data_dir}/../models/          # 训练模型（与 data_dir 同级）
 ```
 
-### 4.3 NAS 使用方式
+`db_path` 固定为 `{data_dir}/parrot.db`，由 `shared/app_config.py` 动态推导：
+```python
+@property
+def db_path(self) -> str:
+    return str(Path(self.data_dir) / "parrot.db")
+```
+
+### 4.4 NAS 使用方式
 
 ```bash
-# PC 端挂载 NAS
-mount -t nfs nas.local:/parrot /media/nas
+# 1. 挂载 NAS
+sudo mount -t nfs nas.local:/parrot /media/nas
 
-# 启动服务时指定
-DATA_DIR=/media/nas python -m uvicorn services.collector.main:app ...
+# 2. 编辑配置文件（或通过 Web Config 页面）
+echo '{"data_dir": "/media/nas/parrot"}' > parrot.config.json
+
+# 3. 重启 PC 端服务即生效
+sudo systemctl restart parrot-collector parrot-processor parrot-web-backend
 ```
 
-GPU 工作站通过 NFS 挂载同一 `$DATA_DIR`，processor/training 服务配置相同路径即可。
+GPU 工作站通过 NFS 挂载同一路径后，在 Web Config 页面将 training/llm 服务的 `data_dir` 配置指向相同挂载点即可。
 
-### 4.4 Web Config 页面
+### 4.5 Web Config 页面更新
 
-Config 页新增 `DATA_DIR` 输入框，保存到 `config.json`，显示当前目录磁盘使用量（`df -h`）。
+Config 页新增：
+- `data_dir` 输入框（可填本地路径或 `/media/nas/...`）
+- 保存按钮 → 写入 `parrot.config.json` → 提示重启服务生效
+- 当前目录磁盘使用量（调 `GET /api/config/disk`）
+
+### 4.6 受影响的现有文件
+
+| 文件 | 操作 |
+|------|------|
+| `services/web_backend/config.py` | 删除，改为 `from shared.app_config import config` |
+| `services/collector/main.py` | 改用 `config.data_dir` |
+| `services/processor/main.py` | 改用 `config.data_dir` |
+| `services/web_backend/main.py` | 改用 `shared.app_config` |
+| `shared/app_config.py` | 新增 |
 
 ---
 
@@ -241,7 +314,7 @@ Config 页新增 `DATA_DIR` 输入框，保存到 `config.json`，显示当前�
 
 - `AppLayout.jsx`：侧边栏新增「📷 采集」菜单项
 - `App.jsx`：注册 `/collect` 路由，import Collect 组件
-- `Config.jsx`：新增 DATA_DIR 输入框 + 磁盘用量显示
+- `Config.jsx`：新增 `data_dir` 输入框（写入 `parrot.config.json`）+ 磁盘用量显示
 
 ---
 
@@ -265,13 +338,16 @@ Config 页新增 `DATA_DIR` 输入框，保存到 `config.json`，显示当前�
 
 | 文件 | 操作 |
 |------|------|
+| `shared/app_config.py` | 新增（统一配置模块，替代 web_backend/config.py） |
 | `shared/protocol.py` | 修改（MEDIA 帧类型） |
-| `services/collector/recorder.py` | 重写 |
+| `parrot.config.json` | 新增（项目根目录，默认配置） |
+| `services/collector/recorder.py` | 重写（写 .ts + remux） |
 | `services/collector/ws_receiver.py` | 修改（MEDIA 帧 + camera_open 状态） |
-| `services/collector/main.py` | 修改（/stream.mjpeg 端点） |
-| `services/collector/config.py` | 修改（DATA_DIR） |
-| `services/web_backend/config.py` | 修改（DATA_DIR） |
-| `services/web_backend/routers/sessions.py` | 修改（DATA_DIR 透传） |
+| `services/collector/main.py` | 修改（/stream.mjpeg 端点，改用 shared.app_config） |
+| `services/processor/main.py` | 修改（改用 shared.app_config） |
+| `services/web_backend/config.py` | 删除（由 shared/app_config.py 替代） |
+| `services/web_backend/main.py` | 修改（改用 shared.app_config，增加 /api/config/disk） |
+| `services/web_backend/routers/sessions.py` | 修改（data_dir 来自 config） |
 
 ### React 前端
 
