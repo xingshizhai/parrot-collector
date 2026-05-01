@@ -1,0 +1,14 @@
+[Unit]
+Description=Parrot Web Backend
+After=network.target collector.service processor.service
+
+[Service]
+Type=simple
+User=aladdin
+WorkingDirectory=/data/Work/parrot-collector
+ExecStart=/usr/bin/python3 -m uvicorn services.web_backend.main:app --host 0.0.0.0 --port 8000
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
