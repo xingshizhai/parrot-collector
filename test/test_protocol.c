@@ -2,7 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <assert.h>
-#include "pi_collector/protocol.h"
+#include "rk_collector/protocol.h"
 
 static int tests_run = 0;
 static int tests_passed = 0;

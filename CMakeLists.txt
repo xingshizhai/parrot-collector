@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(parrot-collector C)
+project(rk_collector C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -pthread")
@@ -8,25 +8,34 @@ set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -pthread")
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LWS REQUIRED libwebsockets)
 pkg_check_modules(ALSA REQUIRED alsa)
+pkg_check_modules(MPP librockchip_mpp)  # Rockchip MPP hardware encoder
 
 # Include directories
-include_directories(src/pi_collector)
+include_directories(src/rk_collector)
 include_directories(${LWS_INCLUDE_DIRS})
 include_directories(${ALSA_INCLUDE_DIRS})
+if(MPP_FOUND)
+    include_directories(${MPP_INCLUDE_DIRS})
+endif()
 
 # Source files
 set(SOURCES
-    src/pi_collector/main.c
-    src/pi_collector/config.c
-    src/pi_collector/protocol.c
-    src/pi_collector/ws_queue.c
-    src/pi_collector/video_capture.c
-    src/pi_collector/audio_capture.c
-    src/pi_collector/ws_client.c
+    src/rk_collector/main.c
+    src/rk_collector/config.c
+    src/rk_collector/protocol.c
+    src/rk_collector/ws_queue.c
+    src/rk_collector/video_capture.c
+    src/rk_collector/audio_capture.c
+    src/rk_collector/ws_client.c
+    src/rk_collector/mpp_encoder.c
 )
 
-add_executable(pi_collector ${SOURCES})
-target_link_libraries(pi_collector ${LWS_LIBRARIES} ${ALSA_LIBRARIES} pthread m)
+add_executable(rk_collector ${SOURCES})
+target_link_libraries(rk_collector ${LWS_LIBRARIES} ${ALSA_LIBRARIES} pthread m)
+if(MPP_FOUND)
+    target_link_libraries(rk_collector ${MPP_LIBRARIES})
+    target_compile_definitions(rk_collector PRIVATE HAVE_MPP)
+endif()
 
 # Install
-install(TARGETS pi_collector DESTINATION bin)
+install(TARGETS rk_collector DESTINATION bin)

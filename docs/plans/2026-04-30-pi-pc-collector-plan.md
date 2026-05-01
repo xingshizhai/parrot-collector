@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Use `superpowers:subagent-driven-development` or `superpowers:executing-plans`.
 
-**Goal:** 实现 Raspberry Pi 2B + C920 采集端和 Ubuntu PC 接收端，覆盖 Phase 1.1 + 1.2。
+**Goal:** 实现 RK3568 + USB 摄像头采集端和 Ubuntu PC 接收端，覆盖 Phase 1.1 + 1.2。
 
 **对应设计：** `docs/superpowers/specs/2026-04-30-parrot-collector-design.md`
 
@@ -14,32 +14,33 @@
 
 ---
 
-## 1. Pi 端（C, libwebsockets + V4L2 + ALSA）
+## 1. 采集端（C, libwebsockets + V4L2 + ALSA + MPP）
 
-| 文件 | 状态 | Commit |
-|------|------|--------|
-| `src/pi_collector/protocol.h` | ✅ | 6667d30 |
-| `src/pi_collector/protocol.c` | ✅ | 6667d30 |
-| `src/pi_collector/ws_queue.h` | ✅ | d812a91 |
-| `src/pi_collector/ws_queue.c` | ✅ | d812a91 |
-| `src/pi_collector/config.h` | ✅ | a881a33 |
-| `src/pi_collector/config.c` | ✅ | a881a33 |
-| `src/pi_collector/main.c` | ✅ | a881a33 / 65ec9c3 |
-| `src/pi_collector/video_capture.c` | ✅ | 16d2dc6 |
-| `src/pi_collector/audio_capture.c` | ✅ | ac24279 |
-| `src/pi_collector/ws_client.c` | ✅ | 65ec9c3 |
-| `CMakeLists.txt` | ✅ | a881a33 |
-| `test/test_protocol.c` | ✅ 30 tests | 6667d30 |
-| `test/test_ws_queue.c` | ✅ 9 tests | d812a91 |
-| `test/Makefile.protocol` | ✅ | 6667d30 |
+> **RK3568 迁移 (2026-05-01):** 从 Pi 2B + C920 MJPEG 迁移到 RK3568 + USB 摄像头 + MPP H.264 硬件编码。
 
-**Pi 端功能清单：**
+| 文件 | 状态 | 说明 |
+|------|------|------|
+| `src/rk_collector/protocol.h` | ✅ | |
+| `src/rk_collector/protocol.c` | ✅ | |
+| `src/rk_collector/ws_queue.h` | ✅ | |
+| `src/rk_collector/ws_queue.c` | ✅ | |
+| `src/rk_collector/config.h` | 🔄 | 新增 video_codec, video_fmt, video_bitrate 参数 |
+| `src/rk_collector/config.c` | 🔄 | 新增 --codec, --fmt, --bitrate, --fps CLI |
+| `src/rk_collector/main.c` | ✅ | 三线程模型不变 |
+| `src/rk_collector/video_capture.c` | 🔄 | 重写: V4L2 NV12/YUYV → MPP H.264 编码 |
+| `src/rk_collector/audio_capture.c` | ✅ | ALSA 不变 |
+| `src/rk_collector/ws_client.c` | ✅ | WebSocket 发送不变 |
+| `src/rk_collector/mpp_encoder.h` | 🆕 | MPP 编码器封装头文件 |
+| `src/rk_collector/mpp_encoder.c` | 🆕 | MPP 编码器实现 |
+| `CMakeLists.txt` | 🔄 | 新增 librockchip_mpp 链接 |
+
+**采集端功能清单（RK3568 迁移后）：**
 - [x] PARROT v1 二进制帧封装/解封装（CRC16-CCITT，大端）
 - [x] 64 项环形缓冲区（满时丢视频帧，音频帧阻塞）
-- [x] CLI 参数解析（--ws-url, --video-device, --audio-device, --width, --height）
+- [x] CLI 参数解析（--ws-url, --video-device, --audio-device, --width, --height, --fps, --bitrate, --codec, --fmt）
 - [x] 三线程模型（video + audio + ws_send）
-- [x] V4L2 H.264 采集（mmap 4 buffers, select() 轮询, VIDIOC_STREAMON/OFF）
-- [x] ALSA PCM 音频采集（48kHz/16bit/stereo, underrun recovery）
+- [x] V4L2 NV12/YUYV 采集 + MPP H.264 硬件编码（CBR 2Mbps, MTU 分片）
+- [x] ALSA PCM 音频采集（32kHz/16bit/stereo, underrun recovery）
 - [x] libwebsockets 客户端（5s 重连, 30s 心跳, start_session）
 - [x] 优雅退出（SIGINT/SIGTERM → queue shutdown → pthread_join）
 
@@ -112,17 +113,17 @@
 
 ## 5. 待办：硬件部署与测试
 
-以下任务需要 Pi 2B 硬件 + Ubuntu PC 环境：
+以下任务需要 RK3568 硬件 + Ubuntu PC 环境：
 
-- [ ] **Pi 端编译**：`sudo apt install libwebsockets-dev libasound2-dev cmake build-essential` → `cmake .. && make`
-- [ ] **Pi 端运行**：`./pi_collector --ws-url ws://<PC_IP>:8765`
+- [ ] **RK3568 端编译**：`sudo apt install libwebsockets-dev libasound2-dev librockchip-mpp-dev cmake build-essential` → `cmake .. && make`
+- [ ] **RK3568 端运行**：`./rk_collector --ws-host <PC_IP> --ws-port 8765`
 - [ ] **PC 端运行**：`python -m src.pc_collector --ws-port 8765 --http-port 8766 --output ./recordings`
 - [ ] **Web 监控**：浏览器打开 `http://localhost:8766`
-- [ ] **端到端验证**：Pi 推流 → PC 接收 → MP4/WAV 文件生成
-- [ ] **音频测试**：C920 麦克风录音 → WAV 文件可播放
-- [ ] **视频测试**：C920 H.264 流 → MP4 文件可用 ffplay 播放
-- [ ] **断连重连**：拔掉 Pi 网线 → 5s 后重连 → 新 session 创建
-- [ ] **心跳超时**：停止 Pi 端 → 60s 后 PC 端检测断连
+- [ ] **端到端验证**：RK3568 推流 → PC 接收 → MP4/WAV 文件生成
+- [ ] **音频测试**：USB 麦克风/I2S 录音 → WAV 文件可播放
+- [ ] **视频测试**：H.264 MPP 编码流 → MP4 文件可用 ffplay 播放
+- [ ] **断连重连**：拔掉 RK3568 网线 → 5s 后重连 → 新 session 创建
+- [ ] **心跳超时**：停止采集端 → 60s 后 PC 端检测断连
 - [ ] **分析工具**：对录制 WAV 运行 `tools/analyze/audio_analysis.py`
 - [ ] **切割测试**：运行 `tools/analyze/segment.py` 切割静音段
 - [ ] **分类测试**：运行 `tools/analyze/classify.py` 分类片段
@@ -133,7 +134,7 @@
 
 | 项目 | 说明 |
 |------|------|
-| C 代码未编译验证 | 当前 Windows 环境无 gcc + V4L2/ALSA 头文件，需在 Pi 2B 上验证 |
+| MPP 编码器未编译验证 | 当前 Windows 环境无 RK3568 SDK，需在 RK3568 本机或交叉编译环境下验证 |
 | websockets 库版本 | websockets 16.0 有 deprecation warning（`WebSocketServerProtocol` 已废弃），可升级到新版 API 或使用 `ws_protocol` 替代 |
 | 训练模型未实际运行 | TensorFlow/Keras 模型训练需要 GPU 或 Linux 环境，结构正确但未跑通完整流程 |
 | LLM 分类需 API Key | CloudWhisperBackend 需要 OpenAI API key，LocalWhisperBackend 需要 HuggingFace 模型下载 |

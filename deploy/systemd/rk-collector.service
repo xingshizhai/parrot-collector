@@ -1,0 +1,23 @@
+[Unit]
+Description=Parrot Collector RK3568 AV Data Collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/opt/rk-collector/rk_collector --ws-host 192.168.1.101 --ws-port 8765
+WorkingDirectory=/opt/rk-collector
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rk-collector
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=multi-user.target

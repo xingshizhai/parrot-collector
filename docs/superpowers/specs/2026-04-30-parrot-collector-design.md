@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED: Use `superpowers:subagent-driven-development` (if subagents available) or `superpowers:executing-plans` to implement this plan. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**目标：** 使用 Raspberry Pi 2B + Logitech C920 PRO 摄像头采集鹦鹉音视频，通过网络实时推流到 Ubuntu PC，PC 端接收存储后通过信号处理和 LLM 做离线分析，最终形成鹦鹉音频数据库、训练 TinyML 模型部署到 ESP32 设备、并探索鹦鹉语言理解。
+**目标：** 使用 RK3568 + USB 摄像头采集鹦鹉音视频（MPP 硬件 H.264 编码，低 CPU 占用），通过网络实时推流到 Ubuntu PC，PC 端接收存储后通过信号处理和 LLM 做离线分析，最终形成鹦鹉音频数据库、训练 TinyML 模型部署到 ESP32 设备、并探索鹦鹉语言理解。
 
-**核心原则：** Pi 端极简（只采集和发送），PC 端承担复杂逻辑（接收、存储、分析、训练、Web 监控）。
+**核心原则：** RK3568 端极简（V4L2 采集 + MPP 编码 + 发送），PC 端承担复杂逻辑（接收、存储、分析、训练、Web 监控）。
 
 ---
 
@@ -24,11 +24,11 @@
 
 ```
 ┌─────────────────┐     WebSocket (PARROT v1)      ┌────────────────────────────────────┐
-│  Raspberry Pi 2B│ ───────────────────────────────▶│  Ubuntu PC                          │
-│  Logitech C920  │    H264 视频帧 (type=0x01)       │                                     │
-│                 │    PCM 音频帧 (type=0x02)        │  ┌──────────────┐  ┌─────────────┐  │
-│  V4L2 + ALSA    │    控制帧 (type=0xFF)            │  │ pc_collector │  │ Web Monitor │  │
-│  libwebsockets  │                                 │  │ :8765        │  │ :8766       │  │
+│  RK3568         │ ───────────────────────────────▶│  Ubuntu PC                          │
+│  USB Camera     │    H264 视频帧 (type=0x01)       │                                     │
+│  + MPP Encoder  │    PCM 音频帧 (type=0x02)        │  ┌──────────────┐  ┌─────────────┐  │
+│  + ALSA         │    控制帧 (type=0xFF)            │  │ pc_collector │  │ Web Monitor │  │
+│  + libwebsockets│                                 │  │ :8765        │  │ :8766       │  │
 └─────────────────┘                                 │  └──────┬───────┘  └──────┬──────┘  │
                                                      │         │               │         │
                                                      │         ▼               │         │
@@ -53,10 +53,11 @@
 ```
 parrot-collector/
 ├── src/
-│   ├── pi_collector/              # Pi 2B 采集端 (C)
-│   │   ├── main.c                 # 入口：初始化 V4L2 + ALSA + WebSocket
-│   │   ├── video_capture.c        # V4L2 读取 C920 H.264 流
-│   │   ├── audio_capture.c        # ALSA 读取 C920 PCM 音频
+│   ├── rk_collector/              # RK3568 采集端 (C)
+│   │   ├── main.c                 # 入口：初始化 V4L2 + ALSA + MPP + WebSocket
+│   │   ├── video_capture.c        # V4L2 读取 + MPP H.264 硬件编码
+│   │   ├── audio_capture.c        # ALSA 读取 PCM 音频
+│   │   ├── mpp_encoder.c          # Rockchip MPP 编码器封装
 │   │   ├── ws_client.c            # WebSocket 客户端（连接 PC）
 │   │   ├── protocol.c             # PARROT 二进制帧封装/解封装
 │   │   └── config.h               # 编译时可配置参数
@@ -66,7 +67,7 @@ parrot-collector/
 │       ├── ws_server.py           # WebSocket 服务端 (:8765)
 │       ├── http_server.py         # Web 监控服务 (:8766)
 │       ├── recorder.py            # MP4/WAV 录制器（FFmpeg 子进程）
-│       ├── protocol.py            # PARROT 协议解析（与 pi_collector 对应）
+│       ├── protocol.py            # PARROT 协议解析（与 rk_collector 对应）
 │       ├── web_ui/                # Web 前端资源
 │       │   ├── index.html         # 仪表盘页面
 │       │   ├── app.js             # 前端逻辑 + Canvas 波形绘制
@@ -87,7 +88,7 @@ parrot-collector/
 │   └── common/                    # 共享工具
 │       └── db.py                  # SQLite 数据库操作
 │
-├── CMakeLists.txt                 # Pi 2B 端 CMake 构建
+├── CMakeLists.txt                 # RK3568 端 CMake 构建
 ├── requirements.txt               # PC 端 Python 依赖
 ├── README.md
 └── docs/
@@ -97,32 +98,38 @@ parrot-collector/
 ```
 
 **为什么这样拆分**：
-- `src/pi_collector/` 是纯 C 代码，针对 Linux V4L2/ALSA，极简实现
+- `src/rk_collector/` 是纯 C 代码，针对 Linux V4L2/ALSA/MPP，极简实现
 - `src/pc_collector/` 是纯 Python 代码，包含接收服务和 Web 监控，同一进程双端口
 - `tools/` 是纯 Python 数据分析和训练代码，离线运行，不依赖嵌入式环境
 - 四者职责清晰，互相独立
 
 ---
 
-## 4. Pi 2B 采集端
+## 4. RK3568 采集端
 
 ### 4.1 技术栈
 
-C + V4L2 + ALSA (libasound) + libwebsockets + pthreads + CMake
+C + V4L2 + ALSA (libasound) + MPP (硬件视频编码器) + libwebsockets + pthreads + CMake
 
 ### 4.2 视频采集
 
-- 打开 `/dev/video0`，设置 V4L2 格式为 H264（`V4L2_PIX_FMT_H264`）
+- 打开 `/dev/video0`，设置 V4L2 格式为 NV12（`V4L2_PIX_FMT_NV12`）或 YUYV（`V4L2_PIX_FMT_YUYV`）
 - 分辨率：1280x720 或 1920x1080（默认 1080p@30fps）
 - mmap 方式建立帧缓冲队列（4 个 buffer）
-- 从 V4L2 输出队列读取完整的 H.264 NALU
-- 按 PARROT 协议封装后写入 `ws_queue`
+- 从 V4L2 输出队列读取原始 YUV 帧
+- 通过 MPP 硬件编码器编码为 H.264 NALU，按 PARROT 协议封装后写入 `ws_queue`
+
+**MPP 编码器配置**：
+- 编码格式：H.264 High Profile 或 H.265（CLI 可选 `--codec`）
+- 码率控制：CBR，默认 2Mbps（CLI 可选 `--bitrate`）
+- GOP 大小：fps × 2（默认 60）
+- NALU 分片：MTU 大小（1500 字节），便于网络传输
 
 ### 4.3 音频采集
 
-- 打开 ALSA 设备 `hw:1,0`（C920 USB 音频设备）
-- 配置：48kHz / 16-bit / stereo（C920 默认麦克风规格）
-- 每次读取 1024 帧（~21ms @ 48kHz）
+- 打开 ALSA 设备（USB 麦克风如 C920，或 I2S 麦克风阵列）
+- 配置：32kHz / 16-bit / stereo
+- 每次读取 1024 帧（~34ms @ 32kHz）
 - 按 PARROT 协议封装后写入 `ws_queue`
 
 ### 4.4 WebSocket 推流
@@ -434,11 +441,11 @@ class ModelBackend(ABC):
 
 ## 9. 构建与部署
 
-### 9.1 Pi 2B 端构建
+### 9.1 RK3568 端构建
 
 ```bash
-# 在 Pi 2B 上
-sudo apt install libwebsockets-dev libasound2-dev cmake build-essential
+# 在 RK3568 上（Debian/Ubuntu 环境）
+sudo apt install libwebsockets-dev libasound2-dev librockchip-mpp-dev cmake build-essential
 mkdir build && cd build
 cmake ..
 make -j4
@@ -457,7 +464,7 @@ python -m src.pc_collector --ws-port 8765 --http-port 8766 --output ./recordings
 ### 9.3 使用流程
 
 1. 启动 PC 端接收服务 + Web 监控（浏览器打开 `http://localhost:8766`）
-2. 启动 Pi 2B 端采集程序（`./pi_collector --ws-url ws://192.168.1.100:8765`）
+2. 启动 RK3568 端采集程序（`./rk_collector --ws-host 192.168.1.101 --ws-port 8765`）
 3. 数据自动保存到 PC 的 `recordings/` 目录
 4. 用 `tools/analyze/` 离线分析数据
 5. 用 `tools/train/` 训练模型并导出到 ESP32
@@ -493,13 +500,13 @@ pydub>=0.25             # 音频切割
 
 ### 10.2 集成测试
 
-- Pi 2B 推流 → PC 接收 → 文件保存 → 用 ffplay/vlc 播放验证
+- RK3568 推流 → PC 接收 → 文件保存 → 用 ffplay/vlc 播放验证
 - 断连重连：人为断开网络，验证 5s 重连 + 新会话创建
-- 心跳超时：停止 Pi 端，验证 PC 端 60s 后检测断连
+- 心跳超时：停止采集端，验证 PC 端 60s 后检测断连
 
 ### 10.3 性能测试
 
-- Pi 2B CPU 占用 < 70%，无丢帧（连续录制 1 小时）
+- RK3568 CPU 占用 < 20%，无丢帧（连续录制 1 小时，MPP 硬件编码 ~5% CPU）
 - PC 端 FFmpeg CPU 占用 < 5%（`-c:v copy` 模式）
 - Web 监控内存占用 < 200MB（连续运行 24 小时）
 
@@ -515,9 +522,9 @@ pydub>=0.25             # 音频切割
 
 | 风险 | 影响 | 缓解 |
 |------|------|------|
-| Pi 2B 性能不足（1GB RAM） | CPU/内存过载 | 视频帧队列满时丢弃，音频优先；不压缩、不复用 |
+| MPP SDK 版本差异 | 不同 BSP 版本 API 不兼容 | 使用 Rockchip 官方 BSP 中的 MPP 版本 |
+| USB 摄像头格式兼容性 | 部分摄像头不支持 NV12 | 支持 YUYV 备选格式（--fmt yuyv） |
 | 网络不稳定 | 数据丢失 | WebSocket 重连 + 队列缓冲 + 丢帧统计 |
-| C920 H.264 格式兼容性 | 无法解码 | C920 PRO 原生支持 H.264，风险低 |
 | LLM 标注成本高 | Phase 1.2 推进慢 | 优先本地模型，云端 API 仅做验证 |
 | ESP32 模型部署内存不足 | 模型无法运行 | INT8 量化 + 参数量控制在 100K 以内 |
 

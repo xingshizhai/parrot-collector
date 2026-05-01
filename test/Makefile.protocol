@@ -4,7 +4,7 @@
 
 CC      = gcc
 CFLAGS  = -Wall -Wextra -std=c11 -I../src
-SRCDIR  = ../src/pi_collector
+SRCDIR  = ../src/rk_collector
 TESTDIR = .
 
 PROTOCOL_SRC = $(SRCDIR)/protocol.c

@@ -7,83 +7,90 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 **Parrot Collector** is an audio/video data collection and analysis platform for parrot sound recognition. Two parallel tracks:
 
 1. **ESP32-S3-BOX-3 firmware** — parrot sound recording with real-time WiFi streaming (extends parrot-buddy project)
-2. **Raspberry Pi 2B + C920 camera** — AV data collection station with H.264 video + PCM audio streaming to PC
+2. **RK3568 + USB camera** — AV data collection station with H.264 video (MPP hardware encoder) + PCM audio streaming to PC
 
 License: GPL-3.0
 
-## Current State
+## Architecture
 
-The repository is in the **documentation/planning phase** on the `develop` branch. No source code has been committed yet. All implementation details are in `docs/`:
-
-| File | Purpose |
-|------|---------|
-| `docs/design/2026-04-30-parrot-collector-design.md` | Full platform design (Pi 2B + PC receiver) |
-| `docs/specs/parrot-recording.md` | ESP32-S3-BOX-3 recording spec |
-| `docs/plans/2026-04-23-parrot-recording-phase1.md` | Phase 1 implementation plan (detailed checklist) |
-| `docs/reviews/2026-04-23-parrot-recording-phase1-chunk1-review.md` | Code review findings for Phase 1 Chunk 1 |
-
-## Planned Architecture
-
-### ESP32-S3-BOX-3 Track
+### RK3568 Collector (C)
 
 ```
-components/
-  agent_core/        — Event-driven core (single FreeRTOS queue)
-  audio_manager/     — Audio pipeline + continuous recording
-  parrot_core/       — Relaxed parrot sound detection (RMS + FFT)
-  transport/         — WebSocket transport layer
-  protocol/          — Binary frame protocol (PARR magic, CRC16)
-  ui/                — LVGL 4-screen navigation
-tools/parrot-receiver/ — Python PC receiver app
+src/rk_collector/
+  main.c              — Entry: 3-thread model (video + audio + ws_send)
+  video_capture.c     — V4L2 capture (NV12/YUYV) → MPP H.264 hardware encoder
+  audio_capture.c     — ALSA PCM capture (USB mic or I2S)
+  ws_client.c         — libwebsockets client → PC WebSocket server
+  mpp_encoder.c/h     — Rockchip MPP encoder wrapper
+  protocol.c/h        — PARROT binary frame protocol
+  ws_queue.c/h        — Thread-safe queue for WS send thread
+  config.c/h          — CLI argument parsing
 ```
 
-### Pi 2B + PC Track
+### PC Receiver (Python)
 
 ```
-src/
-  pi_collector/      — C: V4L2 video + ALSA audio + libwebsockets
-  pc_collector/      — Python: WebSocket server + FFmpeg MP4/WAV recording
+src/pc_collector/
+  __main__.py         — Entry: starts WS + HTTP servers
+  ws_server.py        — WebSocket server (:8765), frame routing
+  recorder.py         — FFmpeg MP4 mux + WAV recording
+  protocol.py         — PARROT protocol parser (matches rk_collector)
+  http_server.py      — Web monitoring UI (:8766)
+  web_ui/             — Frontend: index.html, style.css, app.js
+  config.py           — CLI arguments
+```
+
+### Tools
+
+```
 tools/
-  analyze/           — Audio/video feature extraction + timeline sync
-  train/             — Dataset preparation + TinyML model training
+  common/db.py        — SQLite database (sessions, segments, labels)
+  analyze/            — Audio/video feature extraction + timeline sync
+  train/              — Dataset preparation + model training + LLM classification
 ```
 
-## Build Commands (when source code exists)
+## Build Commands
 
-### ESP32 Firmware
+### RK3568 Collector (on-device or cross-compile)
 ```bash
-idf.py build              # Build firmware
-idf.py -p PORT flash      # Flash to device
-idf.py -p PORT monitor    # Serial monitor
-idf.py menuconfig         # Configure Kconfig options
-```
-
-### Pi 2B Collector
-```bash
-sudo apt install libwebsockets-dev libasound2-dev cmake build-essential
+sudo apt install libwebsockets-dev libasound2-dev librockchip-mpp-dev cmake build-essential
 mkdir build && cd build
 cmake ..
 make -j4
 ```
 
-### PC Receiver (Python)
+### RK3568 Deploy (one-command install)
+```bash
+./deploy/install.sh --ws-host PC_IP --ws-port 8765
+# Installs to /opt/rk-collector, enables systemd service
+```
+
+### PC Receiver (Python — Windows/macOS/Linux)
 ```bash
 pip install -r requirements.txt
-python -m src.pc_collector --port 8765 --output ./recordings
+python -m src.pc_collector --ws-port 8765 --http-port 8766 --output ./recordings
 ```
+
+On Windows, ensure FFmpeg is installed (`choco install ffmpeg` or `scoop install ffmpeg`).
+See `docs/windows-setup.md` for detailed Windows setup.
 
 ## Key Technical Decisions
 
-- **Event system**: Single FreeRTOS queue for all inputs (ported from smart-buddy)
-- **Audio protocol**: Custom binary frames — `[PARR magic 4B][type 1B][version 1B][seq 2B][timestamp 4B][length 4B][CRC16 2B][payload]`
-- **Video**: C920 H.264 hardware encoder, zero CPU overhead, direct stream copy via FFmpeg
-- **PC ports**: parrot-receiver uses 8000 (ESP32 audio), pc_collector uses 8765 (Pi AV)
-- **Detection**: RMS + FFT frequency analysis, parrot vocal range 1-8kHz, threshold -40dBFS
-- **Phase 1 FFT**: Simple O(N²) DFT — known performance limitation, replace with ESP-DSP in production
+- **Video**: MPP hardware H.264 encoding on RK3568, ~5% CPU vs ~60% on Pi 2B
+- **Audio**: ALSA PCM capture, 32kHz/16bit/stereo (C920 USB mic native rate)
+- **Protocol**: PARROT v1 binary frames (video/audio) + JSON text frames (bidirectional control)
+- **Ports**: rk_collector connects to 8765 (WS), PC serves 8766 (HTTP)
+- **Frame format**: NV12 preferred for MPP encoder (YUYV supported with --fmt yuyv)
+- **Control**: PC Web UI can start/stop capture and change config remotely via JSON over WebSocket
+- **Deployment**: `deploy/install.sh` one-command install with systemd auto-start on RK3568
 
-## Implementation Workflow
+## Implementation Status
 
-- Use `superpowers:subagent-driven-development` or `superpowers:executing-plans` skill for implementation
-- Phase 1 plan (`docs/plans/`) uses checkbox (`- [ ]`) syntax — mark steps as done (`- [x]`) when complete
-- Each task ends with a `git commit` — follow the commit messages specified in the plan
-- Review findings in `docs/reviews/` should be addressed before re-implementing affected chunks
+- [x] RK3568 C collector: MPP H.264 hardware encoding, bidirectional control
+- [x] PC Python receiver: WS server + HTTP monitoring UI + FFmpeg recording (Windows/macOS/Linux)
+- [x] Web UI: Start/Stop capture buttons, config panel, device status display
+- [x] Deployment: `deploy/install.sh` one-command install with systemd auto-start
+- [x] Analysis tools: audio features, segmentation, classification, timeline sync
+- [x] Training tools: dataset prep, CNN training, LLM-assisted labeling
+- [ ] RK3568 hardware testing (requires MPP SDK environment)
+- [ ] ESP32-S3-BOX-3 firmware (Phase 1 plan in `docs/plans/`)

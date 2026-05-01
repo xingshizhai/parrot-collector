@@ -2,7 +2,7 @@
 
 ## Context
 
-parrot-buddy 项目需要采集鹦鹉的音视频数据进行叫声分析和模型训练。当前 parrot-buddy 只有 ESP32-S3-BOX-3 的音频采集能力，缺少视频数据。本项目使用 Raspberry Pi 2B + Logitech C920 PRO 摄像头（内置 H.264 硬件编码器 + 双麦克风）作为固定笼边监测站，持续录制并通过 WebSocket 实时推流到 PC，PC 端接收、保存、分析和训练。
+parrot-buddy 项目需要采集鹦鹉的音视频数据进行叫声分析和模型训练。当前 parrot-buddy 只有 ESP32-S3-BOX-3 的音频采集能力，缺少视频数据。本项目使用 RK3568 SoC + USB 摄像头（C920 或同类）作为固定笼边监测站，通过 MPP 硬件 H.264 编码器实现低 CPU 占用的音视频采集，持续录制并通过 WebSocket 实时推流到 PC，PC 端接收、保存、分析和训练。
 
 本项目独立于 parrot-buddy，通过 WebSocket 协议协同。训练好的模型可部署回 parrot-buddy 的 ESP32-S3-BOX-3 设备。
 
@@ -13,10 +13,11 @@ parrot-buddy 项目需要采集鹦鹉的音视频数据进行叫声分析和模�
 ```
 parrot-collector/
 ├── src/
-│   ├── pi_collector/          # Pi 2B 采集端 (C)
-│   │   ├── main.c             # 入口：初始化 V4L2 + ALSA + WebSocket
-│   │   ├── video_capture.c    # V4L2 读取 C920 H.264 流
-│   │   ├── audio_capture.c    # ALSA 读取 C920 PCM 音频
+│   ├── rk_collector/          # RK3568 采集端 (C)
+│   │   ├── main.c             # 入口：初始化 V4L2 + ALSA + MPP + WebSocket
+│   │   ├── video_capture.c    # V4L2 读取 + MPP H.264 硬件编码
+│   │   ├── audio_capture.c    # ALSA 读取 PCM 音频
+│   │   ├── mpp_encoder.c      # Rockchip MPP 编码器封装
 │   │   ├── ws_client.c        # WebSocket 客户端（连接 PC）
 │   │   ├── protocol.c         # 二进制帧封装/解封装
 │   │   └── config.h           # 编译时可配置参数
@@ -25,7 +26,7 @@ parrot-collector/
 │       ├── __main__.py        # 入口
 │       ├── ws_server.py       # WebSocket 服务端
 │       ├── recorder.py        # MP4/WAV 录制器
-│       ├── protocol.py        # 二进制帧解析（与 pi_collector 协议对应）
+│       ├── protocol.py        # 二进制帧解析（与 rk_collector 协议对应）
 │       └── config.py          # 可配置参数
 │
 ├── tools/
@@ -45,51 +46,58 @@ parrot-collector/
 ```
 
 **为什么这样拆分**：
-- `src/pi_collector/` 是纯 C 代码，针对 Linux V4L2/ALSA
+- `src/rk_collector/` 是纯 C 代码，针对 Linux V4L2/ALSA/MPP
 - `src/pc_collector/` 是纯 Python 代码，针对 PC 端接收和存储
 - `tools/` 是纯 Python 数据分析和训练代码，不依赖嵌入式环境
 - 三者职责清晰，互相独立
 
 ---
 
-## 2. Pi 2B 采集端 — 视频采集
+## 2. RK3568 采集端 — 视频采集
 
-**技术栈**：C + V4L2 + libwebsockets
+**技术栈**：C + V4L2 + MPP (Rockchip 硬件编码器) + libwebsockets
 
 **关键流程**：
-1. 打开 `/dev/video0`，设置 V4L2 格式为 H264（`V4L2_PIX_FMT_H264`）
+1. 打开 `/dev/video0`，设置 V4L2 格式为 NV12（`V4L2_PIX_FMT_NV12`，MPP 编码器推荐输入格式）
 2. 分辨率可配置：1280x720 或 1920x1080（默认 1080p@30fps）
 3. mmap 方式建立帧缓冲队列（4 个 buffer）
-4. 从 V4L2 输出队列读取完整的 H.264 帧（C920 已经硬件编码）
-5. 按协议封装：`[18-byte header][H.264 NALU data]`
+4. 从 V4L2 输出队列读取原始 YUV 帧
+5. 通过 MPP 硬件编码器编码为 H.264/H.265 NALU
+6. 按 PARROT 协议封装后写入 `ws_queue`
 
-**C920 格式选择**：
-- `V4L2_PIX_FMT_H264`：H.264 编码，零 CPU 开销，推荐
-- `V4L2_PIX_FMT_MJPEG`：MJPEG 压缩，CPU 稍高但帧更独立，备选
+**MPP 编码器配置**：
+- 编码格式：H.264 High Profile 或 H.265（CLI 可选）
+- 码率控制：CBR，默认 2Mbps
+- GOP 大小：fps × 2（默认 60）
+- NALU 分片：MTU 大小（1500 字节），便于网络传输
 
 **关键代码路径**：
-- `src/pi_collector/video_capture.c` — 初始化、buffer 管理、帧读取循环
-- 使用 `select()` 轮询 V4L2 fd，超时 1s 视为异常
+- `src/rk_collector/mpp_encoder.c` — MPP 编码器封装层
+- `src/rk_collector/video_capture.c` — V4L2 帧读取 → MPP 编码 → 入队
+
+**USB 摄像头格式选择**：
+- `V4L2_PIX_FMT_NV12`：YUV 4:2:0，MPP 编码器直接输入，推荐
+- `V4L2_PIX_FMT_YUYV`：YUV 4:2:2，MPP 编码器也支持（--fmt yuyv 切换）
 
 ---
 
-## 3. Pi 2B 采集端 — 音频采集
+## 3. RK3568 采集端 — 音频采集
 
 **技术栈**：C + ALSA (libasound)
 
 **关键流程**：
-1. 打开 ALSA 设备 `hw:1,0`（C920 USB 音频设备）
-2. 配置：48kHz / 16-bit / stereo（C920 默认麦克风规格）
-3. 每次读取 1024 帧（~21ms @ 48kHz）
-4. 按协议封装：`[18-byte header][PCM data]`
+1. 打开 ALSA 设备（USB 麦克风如 C920，或 I2S 麦克风阵列）
+2. 配置：32kHz / 16-bit / stereo（C920 默认麦克风规格）
+3. 每次读取 1024 帧（~34ms @ 32kHz）
+4. 按 PARROT 协议封装后写入 `ws_queue`
 
 **关键代码路径**：
-- `src/pi_collector/audio_capture.c` — ALSA 初始化、PCM 读取循环
+- `src/rk_collector/audio_capture.c` — ALSA 初始化、PCM 读取循环
 - 音频帧使用 `snd_pcm_readi()` 阻塞读取
 
 ---
 
-## 4. Pi 2B 采集端 — WebSocket 推流
+## 4. RK3568 采集端 — WebSocket 推流
 
 **技术栈**：C + libwebsockets
 
@@ -219,11 +227,11 @@ ffmpeg -y -f h264 -i pipe:0 -c:v copy output.mp4
 
 ## 9. 构建与部署
 
-### Pi 2B 端构建
+### RK3568 端构建
 
 ```bash
-# 在 Pi 2B 上
-sudo apt install libwebsockets-dev libasound2-dev cmake build-essential
+# 在 RK3568 上（Debian/Ubuntu 环境）
+sudo apt install libwebsockets-dev libasound2-dev librockchip-mpp-dev cmake build-essential
 mkdir build && cd build
 cmake ..
 make -j4
@@ -240,7 +248,7 @@ python -m src.pc_collector --port 8765 --output ./recordings
 ### 使用流程
 
 1. 启动 PC 端接收服务
-2. 启动 Pi 2B 端采集程序（`./pi_collector --ws-url 192.168.1.100:8765`）
+2. 启动 RK3568 端采集程序（`./rk_collector --ws-host 192.168.1.101 --ws-port 8765`）
 3. 数据自动保存到 PC 的 `recordings/` 目录
 4. 用 `tools/analyze/` 分析数据
 5. 用 `tools/train/` 训练模型

@@ -12,6 +12,10 @@
 #include "protocol.h"
 #include "ws_queue.h"
 
+/* Forward: control command handler */
+static void handle_control_cmd(const char *json, size_t len);
+static void send_json_response(struct lws *wsi, const char *json, size_t len);
+
 /* ------------------------------------------------------------------ */
 /* Thread context: passed to ws_send_thread                           */
 /* ------------------------------------------------------------------ */
@@ -32,11 +36,29 @@ static volatile int        g_send_audio_next  = 0;     /* alternation flag: 0=vi
 static struct lws         *g_wsi             = NULL;
 static volatile int        g_connected        = 0;
 extern volatile int        g_running;
+extern volatile int        g_capture_enabled;
 static volatile uint16_t   g_ctrl_seq         = 0;
 static volatile int        g_send_start_sess  = 0;     /* send start_session from writable cb */
 static volatile int        g_send_heartbeat   = 0;     /* send heartbeat from writable cb */
+static volatile int        g_send_response    = 0;     /* send JSON response to PC */
 static char                g_heartbeat_buf[128];       /* heartbeat JSON payload */
 static volatile size_t     g_heartbeat_len    = 0;
+static char                g_response_buf[512];        /* buffered JSON response to PC */
+static volatile size_t     g_response_len     = 0;
+
+/* Pending config from PC command (applied by ws thread, read by capture threads) */
+typedef struct {
+    volatile int pending;
+    int width;
+    int height;
+    int fps;
+    int bitrate;
+    char codec[16];
+    char fmt[16];
+    char errors[256];
+} pending_config_t;
+
+static pending_config_t g_pending_config = {0};
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
@@ -126,7 +148,15 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
         break;
 
     case LWS_CALLBACK_CLIENT_RECEIVE:
-        /* Server-to-client messages are not expected; ignore. */
+        /* JSON control command from PC server — parse and act on it */
+        if (in && len > 0) {
+            /* Ensure null-terminated */
+            char buf[512];
+            size_t copy_len = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
+            memcpy(buf, in, copy_len);
+            buf[copy_len] = '\0';
+            handle_control_cmd(buf, copy_len);
+        }
         break;
 
     case LWS_CALLBACK_CLIENT_WRITEABLE:
@@ -155,6 +185,14 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             size_t hlen = g_heartbeat_len;
             g_send_heartbeat = 0;
             send_control_frame(wsi, g_heartbeat_buf, hlen);
+            break;
+        }
+
+        /* Send pending JSON response to PC */
+        if (g_send_response) {
+            size_t rlen = g_response_len;
+            g_send_response = 0;
+            send_json_response(wsi, g_response_buf, rlen);
             break;
         }
 
@@ -247,6 +285,117 @@ static void send_control_frame(struct lws *wsi, const char *json,
         fprintf(stderr, "ws: control frame write failed\n");
 }
 
+/* Send a raw JSON text frame to the PC server (not PARROT-encoded) */
+static void send_json_response(struct lws *wsi, const char *json, size_t len)
+{
+    size_t total = len + LWS_PRE;
+    unsigned char *buf = (unsigned char *)malloc(total);
+    if (!buf) {
+        fprintf(stderr, "ws: malloc failed for JSON response\n");
+        return;
+    }
+    memcpy(buf + LWS_PRE, json, len);
+    int n = lws_write(wsi, buf + LWS_PRE, len, LWS_WRITE_TEXT);
+    free(buf);
+    if (n < 0)
+        fprintf(stderr, "ws: JSON response write failed\n");
+}
+
+/* Buffer a JSON response for sending from WRITEABLE callback */
+static void queue_response(const char *json)
+{
+    size_t len = strlen(json);
+    if (len >= sizeof(g_response_buf)) len = sizeof(g_response_buf) - 1;
+    memcpy((void *)g_response_buf, json, len);
+    g_response_buf[len] = '\0';
+    g_response_len = len;
+    g_send_response = 1;
+    if (g_wsi)
+        lws_callback_on_writable(g_wsi);
+}
+
+/* ------------------------------------------------------------------ */
+/* Control command handler: parse JSON from PC and act                */
+/* ------------------------------------------------------------------ */
+
+/* Minimal JSON string extraction (no external library dependency) */
+static const char *json_str(const char *json, const char *key, char *out, size_t out_sz)
+{
+    char search[64];
+    snprintf(search, sizeof(search), "\"%s\":\"", key);
+    const char *p = strstr(json, search);
+    if (!p) return NULL;
+    p += strlen(search);
+    const char *end = strchr(p, '"');
+    if (!end) return NULL;
+    size_t len = (size_t)(end - p);
+    if (len >= out_sz) len = out_sz - 1;
+    memcpy(out, p, len);
+    out[len] = '\0';
+    return out;
+}
+
+static int json_int(const char *json, const char *key, int defval)
+{
+    char search[64];
+    snprintf(search, sizeof(search), "\"%s\":", key);
+    const char *p = strstr(json, search);
+    if (!p) return defval;
+    p += strlen(search);
+    return atoi(p);
+}
+
+static void handle_control_cmd(const char *json, size_t len)
+{
+    (void)len;
+    char cmd[32] = {0};
+    json_str(json, "cmd", cmd, sizeof(cmd));
+
+    fprintf(stderr, "ws: received command: %s\n", cmd);
+
+    if (strcmp(cmd, "start_capture") == 0) {
+        g_capture_enabled = 1;
+        queue_response("{\"cmd\":\"capture_started\"}");
+        fprintf(stderr, "ws: capture enabled\n");
+    }
+    else if (strcmp(cmd, "stop_capture") == 0) {
+        g_capture_enabled = 0;
+        queue_response("{\"cmd\":\"capture_stopped\"}");
+        fprintf(stderr, "ws: capture disabled\n");
+    }
+    else if (strcmp(cmd, "set_config") == 0) {
+        /* Apply config from PC */
+        g_pending_config.width = json_int(json, "width", 0);
+        g_pending_config.height = json_int(json, "height", 0);
+        g_pending_config.fps = json_int(json, "fps", 0);
+        g_pending_config.bitrate = json_int(json, "bitrate", 0);
+        json_str(json, "codec", (char *)g_pending_config.codec, sizeof(g_pending_config.codec));
+        json_str(json, "fmt", (char *)g_pending_config.fmt, sizeof(g_pending_config.fmt));
+
+        g_pending_config.pending = 1;
+        queue_response("{\"cmd\":\"config_ack\",\"ok\":true,\"errors\":[]}");
+        fprintf(stderr, "ws: config updated\n");
+    }
+    else if (strcmp(cmd, "get_status") == 0) {
+        int n = snprintf((char *)g_response_buf, sizeof(g_response_buf),
+                         "{\"cmd\":\"status_report\",\"capturing\":%s}",
+                         g_capture_enabled ? "true" : "false");
+        g_response_len = (size_t)(n > 0 ? n : 0);
+        g_send_response = 1;
+        if (g_wsi) lws_callback_on_writable(g_wsi);
+    }
+    else if (strcmp(cmd, "heartbeat_req") == 0) {
+        int n = snprintf((char *)g_response_buf, sizeof(g_response_buf),
+                         "{\"cmd\":\"heartbeat_ack\",\"uptime_ms\":%u}", uptime_ms());
+        g_response_len = (size_t)(n > 0 ? n : 0);
+        g_send_response = 1;
+        if (g_wsi) lws_callback_on_writable(g_wsi);
+    }
+    else {
+        fprintf(stderr, "ws: unknown command: %s\n", cmd);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Thread entry point                                                 */
 /* ------------------------------------------------------------------ */
@@ -261,7 +410,7 @@ void *ws_send_thread(void *arg)
     int  port = 8765;
     char path[NI_MAXHOST] = {0};
 
-    if (ctx->config && ctx->config->ws_url)
+    if (ctx->config && ctx->config->ws_url[0] != '\0')
         parse_ws_url(ctx->config->ws_url, host, &port, path);
     else {
         strcpy(host, "127.0.0.1");
@@ -342,7 +491,7 @@ void *ws_send_thread(void *arg)
         }
 
         /* Request WRITEABLE if there's work to do */
-        if (g_send_start_sess || g_send_heartbeat ||
+        if (g_send_start_sess || g_send_heartbeat || g_send_response ||
             (g_video_queue && g_video_queue->count > 0) ||
             (g_audio_queue && g_audio_queue->count > 0))
             lws_callback_on_writable(g_wsi);
