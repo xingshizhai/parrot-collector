@@ -1,0 +1,7 @@
+{
+  "data_dir": "./recordings",
+  "collector_url": "http://localhost:8100",
+  "processor_url": "http://localhost:8101",
+  "training_url": "http://192.168.1.88:8200",
+  "llm_url": "http://192.168.1.88:8201"
+}
