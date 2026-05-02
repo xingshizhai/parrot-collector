@@ -21,6 +21,12 @@ export default function Config() {
     queryFn:  () => api.get('/config'),
   })
 
+  const { data: disk } = useQuery({
+    queryKey: ['disk'],
+    queryFn:  () => api.get('/config/disk'),
+    refetchInterval: 30000,
+  })
+
   useEffect(() => {
     if (cfg) form.setFieldsValue(cfg)
   }, [cfg, form])
@@ -28,7 +34,7 @@ export default function Config() {
   const handleSave = async () => {
     const vals = await form.validateFields()
     await api.post('/config', vals)
-    message.success('配置已保存')
+    message.success('配置已保存。重启服务后生效：sudo systemctl restart parrot-collector parrot-processor parrot-web-backend')
     qc.invalidateQueries({ queryKey: ['config'] })
   }
 
@@ -52,6 +58,23 @@ export default function Config() {
       <Card size="small" title="服务地址配置"
             style={{ background: '#161b22', border: '1px solid #30363d', maxWidth: 600 }}>
         <Form form={form} layout="vertical">
+          <Form.Item
+            name="data_dir"
+            label={
+              <Space>
+                <span>数据目录</span>
+                {disk && (
+                  <span style={{ fontSize: 11, color: '#8b949e' }}>
+                    {disk.free_gb} GB 可用 / {disk.total_gb} GB
+                    （{disk.used_percent}% 已用）
+                  </span>
+                )}
+              </Space>
+            }
+          >
+            <Input placeholder="./recordings 或 /media/nas/parrot"
+                   style={{ fontFamily: 'monospace', fontSize: 13 }} />
+          </Form.Item>
           {SERVICE_FIELDS.map(f => (
             <Form.Item key={f.key} name={f.key}
                        label={
