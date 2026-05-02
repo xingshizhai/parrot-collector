@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from shared.app_config import config, load_config, save_config
 from services.web_backend.event_bus import start_event_bus, frontend_broadcaster
 from services.web_backend.aggregator import get_dashboard
-from services.web_backend.routers import devices, sessions, segments, jobs, models
+from services.web_backend.routers import devices, sessions, segments, jobs, models, media
 
 
 @asynccontextmanager
@@ -31,6 +31,7 @@ app.include_router(sessions.router)
 app.include_router(segments.router)
 app.include_router(jobs.router)
 app.include_router(models.router)
+app.include_router(media.router)
 
 
 @app.get("/health")
