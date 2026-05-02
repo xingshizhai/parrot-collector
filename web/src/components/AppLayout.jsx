@@ -1,7 +1,7 @@
 import { Layout, Menu, Typography } from 'antd'
 import {
   DashboardOutlined, VideoCameraOutlined, AudioOutlined,
-  ExperimentOutlined, SettingOutlined, CameraOutlined,
+  ExperimentOutlined, SettingOutlined, CameraOutlined, FileTextOutlined,
 } from '@ant-design/icons'
 import { Link, useLocation } from 'react-router-dom'
 
@@ -12,7 +12,7 @@ const navItems = [
   { key: '/',         icon: <DashboardOutlined />,  label: <Link to="/">仪表盘</Link> },
   { key: '/collect',  icon: <CameraOutlined />,      label: <Link to="/collect">采集</Link> },
   { key: '/media',    icon: <VideoCameraOutlined />,  label: <Link to="/media">媒体库</Link> },
-  { key: '/sessions', icon: <VideoCameraOutlined />, label: <Link to="/sessions">录制会话</Link> },
+  { key: '/sessions', icon: <FileTextOutlined />,    label: <Link to="/sessions">录制会话</Link> },
   { key: '/segments', icon: <AudioOutlined />,       label: <Link to="/segments">片段库</Link> },
   { key: '/training', icon: <ExperimentOutlined />,  label: <Link to="/training">训练</Link> },
   { key: '/config',   icon: <SettingOutlined />,     label: <Link to="/config">系统设置</Link> },

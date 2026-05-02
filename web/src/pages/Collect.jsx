@@ -8,7 +8,7 @@ import api from '../api/client'
 export default function Collect() {
   const qc = useQueryClient()
 
-  const { data: status, isLoading } = useQuery({
+  const { data: status } = useQuery({
     queryKey:  ['collector-status'],
     queryFn:   () => api.get('/devices').then(d => d.devices?.[0] ?? {}),
     refetchInterval: 2000,

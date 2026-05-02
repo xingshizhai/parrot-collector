@@ -2,7 +2,6 @@
 """媒体库 API：列举/流式传输/缩略图/删除录制 MP4 文件。"""
 
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -78,7 +77,6 @@ def list_media(date: Optional[str] = None, page: int = 1, limit: int = 20):
         files.append({
             "session_id":    session_id,
             "date":          file_date.replace("/", "-"),
-            "file_mp4":      str(mp4),
             "size_bytes":    stat.st_size,
             "duration_s":    meta.get("duration_ms", 0) // 1000,
             "resolution":    meta.get("resolution", ""),
@@ -111,6 +109,8 @@ async def stream_mp4(session_id: str, request: Request):
             return JSONResponse({"error": "invalid range"}, status_code=416)
 
         end     = min(end, file_size - 1)
+        if start > end:
+            return JSONResponse({"error": "invalid range"}, status_code=416)
         length  = end - start + 1
 
         async def file_range():
