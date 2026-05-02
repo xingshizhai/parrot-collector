@@ -1,4 +1,5 @@
 # services/collector/main.py
+import asyncio
 import os
 from contextlib import asynccontextmanager
 
@@ -119,6 +120,56 @@ async def sse_events():
         broadcaster.stream(q),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ── MJPEG 推流 ─────────────────────────────────────────────
+_mjpeg_queues: list[asyncio.Queue] = []
+_latest_jpeg: bytes | None = None
+
+
+def push_jpeg(jpeg: bytes):
+    """从 ws_receiver 收到新 TS 块后调用，更新最新 JPEG 并推送给所有订阅者。"""
+    global _latest_jpeg
+    _latest_jpeg = jpeg
+    dead = []
+    for q in list(_mjpeg_queues):
+        try:
+            q.put_nowait(jpeg)
+        except asyncio.QueueFull:
+            dead.append(q)
+    for q in dead:
+        if q in _mjpeg_queues:
+            _mjpeg_queues.remove(q)
+
+
+@app.get("/stream.mjpeg")
+async def mjpeg_stream():
+    """multipart/x-mixed-replace MJPEG 流，浏览器用 <img src=...> 直接播放。"""
+    async def generate():
+        q: asyncio.Queue = asyncio.Queue(maxsize=2)
+        _mjpeg_queues.append(q)
+        boundary = b"--mjpegframe"
+        # 立即推送最新帧
+        if _latest_jpeg:
+            yield (boundary + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                   + _latest_jpeg + b"\r\n")
+        try:
+            while True:
+                try:
+                    jpeg = await asyncio.wait_for(q.get(), timeout=5.0)
+                    yield (boundary + b"\r\nContent-Type: image/jpeg\r\n\r\n"
+                           + jpeg + b"\r\n")
+                except asyncio.TimeoutError:
+                    yield boundary + b"\r\n\r\n"  # keepalive
+        finally:
+            if q in _mjpeg_queues:
+                _mjpeg_queues.remove(q)
+
+    return StreamingResponse(
+        generate(),
+        media_type="multipart/x-mixed-replace; boundary=mjpegframe",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 def _session_dict(r: RecordingSession) -> dict:

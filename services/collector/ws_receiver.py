@@ -106,6 +106,12 @@ async def handle_ws(
                     state.total_video_frames += 1
                     if state.recorder:
                         state.recorder.write_media(frame.payload)
+                        # 每 10 块提取一帧 JPEG 推流（节省 CPU）
+                        if state.total_video_frames % 10 == 0:
+                            from services.collector.main import push_jpeg
+                            jpeg = state.recorder.extract_preview()
+                            if jpeg:
+                                push_jpeg(jpeg)
                 elif frame.frame_type == FrameType.VIDEO:
                     # 向后兼容旧版 rk_collector
                     state.total_video_frames += 1
