@@ -2,9 +2,18 @@
 """统一配置模块，所有 PC 服务共用。从 parrot.config.json 读取，不使用环境变量。"""
 import dataclasses
 import json
+import os
 from pathlib import Path
 
-CONFIG_PATH = Path(__file__).parent.parent / "parrot.config.json"
+
+def _default_config_path() -> Path:
+    env = os.environ.get("PARROT_CONFIG")
+    if env:
+        return Path(env)
+    return Path(__file__).parent.parent / "parrot.config.json"
+
+
+CONFIG_PATH = _default_config_path()
 
 
 @dataclasses.dataclass
@@ -38,8 +47,10 @@ def load_config() -> AppConfig:
 
 
 def save_config(cfg: AppConfig):
-    CONFIG_PATH.write_text(
-        json.dumps(dataclasses.asdict(cfg), indent=2, ensure_ascii=False))
+    text = json.dumps(dataclasses.asdict(cfg), indent=2, ensure_ascii=False)
+    tmp = CONFIG_PATH.with_suffix(".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, CONFIG_PATH)
 
 
 config = load_config()
