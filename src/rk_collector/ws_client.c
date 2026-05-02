@@ -16,6 +16,7 @@
 #include "config.h"
 #include "protocol.h"
 #include "ws_queue.h"
+#include "ffmpeg_capture.h"
 
 /* Forward: control command handler */
 static void handle_control_cmd(const char *json, size_t len);
@@ -379,6 +380,14 @@ static void handle_control_cmd(const char *json, size_t len)
         queue_response("{\"cmd\":\"capture_stopped\"}");
         fprintf(stderr, "ws: capture disabled\n");
     }
+    else if (strcmp(cmd, "close_camera") == 0) {
+        g_capture_enabled = 0;
+        if (g_ffmpeg_pid > 0) {
+            kill((pid_t)g_ffmpeg_pid, SIGTERM);
+        }
+        queue_response("{\"cmd\":\"camera_closed\"}");
+        fprintf(stderr, "ws: close_camera: killing FFmpeg PID %d\n", g_ffmpeg_pid);
+    }
     else if (strcmp(cmd, "set_config") == 0) {
         /* Apply config from PC */
         g_pending_config.width = json_int(json, "width", 0);
@@ -394,8 +403,9 @@ static void handle_control_cmd(const char *json, size_t len)
     }
     else if (strcmp(cmd, "get_status") == 0) {
         int n = snprintf((char *)g_response_buf, sizeof(g_response_buf),
-                         "{\"cmd\":\"status_report\",\"capturing\":%s}",
-                         g_capture_enabled ? "true" : "false");
+                         "{\"cmd\":\"status_report\",\"capturing\":%s,\"camera_open\":%s}",
+                         g_capture_enabled ? "true" : "false",
+                         (g_ffmpeg_pid > 0) ? "true" : "false");
         g_response_len = (size_t)(n > 0 ? n : 0);
         g_send_response = 1;
         if (g_wsi) lws_callback_on_writable(g_wsi);
