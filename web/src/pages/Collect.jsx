@@ -5,16 +5,6 @@ import MjpegPlayer from '../components/MjpegPlayer'
 import AudioMeter  from '../components/AudioMeter'
 import api from '../api/client'
 
-function fmtDuration(ms) {
-  if (!ms) return '--'
-  const s = Math.floor(ms / 1000)
-  const m = Math.floor(s / 60)
-  const h = Math.floor(m / 60)
-  if (h > 0) return `${h}h ${m % 60}m ${s % 60}s`
-  if (m > 0) return `${m}m ${s % 60}s`
-  return `${s}s`
-}
-
 export default function Collect() {
   const qc = useQueryClient()
 
