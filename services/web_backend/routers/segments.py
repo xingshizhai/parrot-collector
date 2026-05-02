@@ -1,5 +1,6 @@
+import httpx as _httpx
 from fastapi import APIRouter
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from shared.db import get_session_factory, Segment
 from shared.app_config import config
 
@@ -43,6 +44,19 @@ def set_label(segment_id: str, body: dict):
         seg.reviewed         = True
         s.commit()
     return {"ok": True, "segment_id": segment_id, "label": label}
+
+
+@router.get("/{segment_id}/audio")
+async def segment_audio_proxy(segment_id: str):
+    """代理 processor-service 的片段音频文件。"""
+    try:
+        async with _httpx.AsyncClient(timeout=10.0) as c:
+            r = await c.get(f"{config.processor_url}/segments/{segment_id}/audio")
+            if r.status_code == 404:
+                return JSONResponse({"error": "not found"}, status_code=404)
+            return Response(content=r.content, media_type="audio/wav")
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
 
 
 def _seg(s: Segment) -> dict:
