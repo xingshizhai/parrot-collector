@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from shared.db import get_session_factory, Segment
-from services.web_backend.config import config
+from shared.app_config import config
 
 router = APIRouter(prefix="/api/segments", tags=["segments"])
 _db_factory = None

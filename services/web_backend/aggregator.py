@@ -4,7 +4,7 @@
 import asyncio
 import httpx
 
-from services.web_backend.config import config
+from shared.app_config import config
 
 _TIMEOUT = httpx.Timeout(5.0)
 _SHORT   = httpx.Timeout(2.0)

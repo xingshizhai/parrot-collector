@@ -13,10 +13,10 @@ from services.processor.job_runner import make_job, run_job
 from services.processor.audio_analysis import extract_features
 from services.processor.segmentation import segment_wav
 
-DB_PATH    = os.environ.get("DB_PATH",    "recordings/parrot.db")
-OUTPUT_DIR = os.environ.get("OUTPUT_DIR", "recordings")
+from shared.app_config import config as _cfg
 
-db_factory = get_session_factory(DB_PATH)
+db_factory = get_session_factory(_cfg.db_path)
+OUTPUT_DIR = _cfg.data_dir
 
 
 @asynccontextmanager

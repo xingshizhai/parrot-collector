@@ -10,12 +10,12 @@ from shared.db import get_session_factory, RecordingSession
 from services.collector.events import broadcaster
 from services.collector.ws_receiver import state, handle_ws, send_command
 
-DB_PATH       = os.environ.get("DB_PATH",       "recordings/parrot.db")
-OUTPUT_DIR    = os.environ.get("OUTPUT_DIR",    "recordings")
-PROCESSOR_URL = os.environ.get("PROCESSOR_URL", "http://localhost:8101")
+from shared.app_config import config as _cfg
 
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-db_factory = get_session_factory(DB_PATH)
+os.makedirs(_cfg.data_dir, exist_ok=True)
+db_factory    = get_session_factory(_cfg.db_path)
+OUTPUT_DIR    = _cfg.data_dir
+PROCESSOR_URL = _cfg.processor_url
 
 
 @asynccontextmanager
