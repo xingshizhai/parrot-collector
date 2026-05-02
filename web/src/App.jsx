@@ -1,12 +1,14 @@
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { ConfigProvider, theme } from 'antd'
-import AppLayout  from './components/AppLayout'
-import Dashboard  from './pages/Dashboard'
-import Sessions   from './pages/Sessions'
-import Segments   from './pages/Segments'
-import Training   from './pages/Training'
-import Config     from './pages/Config'
+import AppLayout     from './components/AppLayout'
+import Dashboard     from './pages/Dashboard'
+import Collect       from './pages/Collect'
+import MediaLibrary  from './pages/MediaLibrary'
+import Sessions      from './pages/Sessions'
+import Segments      from './pages/Segments'
+import Training      from './pages/Training'
+import Config        from './pages/Config'
 import api from './api/client'
 
 const queryClient = new QueryClient({
@@ -24,6 +26,8 @@ function AppWithLayout() {
     <AppLayout services={dash?.services ?? []}>
       <Routes>
         <Route path="/"         element={<Dashboard />} />
+        <Route path="/collect"  element={<Collect />} />
+        <Route path="/media"    element={<MediaLibrary />} />
         <Route path="/sessions" element={<Sessions />} />
         <Route path="/segments" element={<Segments />} />
         <Route path="/training" element={<Training />} />
