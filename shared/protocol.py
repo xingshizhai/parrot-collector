@@ -2,7 +2,7 @@
 
 Frame format (18-byte header, big-endian):
     [0-3]   MAGIC:    0x50415252 ("PARR")
-    [4]     TYPE:     0x01=H264 video, 0x02=PCM audio, 0xFF=control
+    [4]     TYPE:     0x01=H264 video(deprecated), 0x02=PCM audio(deprecated), 0x03=MPEG-TS media, 0xFF=control
     [5]     VERSION:  0x01
     [6-7]   SEQ_NUM:  uint16 per-frame-type counter
     [8-11]  TIMESTAMP: uint32 Unix ms
@@ -24,9 +24,10 @@ _HEADER_FMT = ">IBBHIIH"
 
 
 class FrameType(IntEnum):
-    VIDEO = 0x01    # H.264 NALU
-    AUDIO = 0x02    # PCM 48kHz/16bit/stereo
-    CONTROL = 0xFF  # JSON control message
+    VIDEO   = 0x01   # H.264 NALU — deprecated, retained for backward compatibility
+    AUDIO   = 0x02   # PCM — deprecated, retained for backward compatibility
+    MEDIA   = 0x03   # MPEG-TS segment (A/V combined, replaces VIDEO+AUDIO)
+    CONTROL = 0xFF   # JSON control message
 
 
 @dataclass

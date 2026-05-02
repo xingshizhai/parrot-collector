@@ -9,9 +9,10 @@
 #define PARROT_HDR_SIZE 18
 
 /* Frame types */
-#define PARROT_TYPE_VIDEO  0x01  /* H.264 NALU */
-#define PARROT_TYPE_AUDIO  0x02  /* PCM 48kHz/16bit/stereo */
-#define PARROT_TYPE_CONTROL 0xFF /* JSON control message */
+#define PARROT_TYPE_VIDEO   0x01  /* H.264 NALU */
+#define PARROT_TYPE_AUDIO   0x02  /* PCM 48kHz/16bit/stereo */
+#define PARROT_TYPE_MEDIA   0x03  /* MPEG-TS segment (A/V combined, replaces VIDEO+AUDIO) */
+#define PARROT_TYPE_CONTROL 0xFF  /* JSON control message */
 
 /* Header layout (all multi-byte fields big-endian):
  * [0-3]   MAGIC:    0x50415252
