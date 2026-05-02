@@ -94,21 +94,33 @@ class MLModel(Base):
 
 def make_engine(db_path: str):
     url = f"sqlite:///{db_path}"
-    engine = create_engine(url, connect_args={"check_same_thread": False})
-    # WAL 模式，多进程并发读
+    engine = create_engine(
+        url,
+        connect_args={"check_same_thread": False, "timeout": 10},
+    )
+    # WAL 模式，多进程并发读；忽略并发启动时的 "database is locked"
     @event.listens_for(engine, "connect")
     def set_wal(conn, _):
-        conn.execute("PRAGMA journal_mode=WAL")  # conn 是 DBAPI 层 sqlite3.Connection，不需要 text()
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA busy_timeout=5000")
+        except Exception:
+            pass
     return engine
 
 
 def init_db(engine):
-    """建表（已有表不覆盖）+ 执行 ALTER TABLE 补列。"""
-    try:
-        Base.metadata.create_all(engine, checkfirst=True)
-    except OperationalError:
-        # 并发启动时可能出现竞争，忽略"table already exists"
-        pass
+    """建表（已有表不覆盖）+ 执行 ALTER TABLE 补列。重试以应对并发启动时的锁竞争。"""
+    import time
+    for attempt in range(5):
+        try:
+            Base.metadata.create_all(engine, checkfirst=True)
+            break
+        except OperationalError as e:
+            if "locked" in str(e) and attempt < 4:
+                time.sleep(1 + attempt)
+            else:
+                raise
     with engine.connect() as conn:
         # 兼容旧 sessions 表（字段可能缺失）
         for col, ddl in [

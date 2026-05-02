@@ -1,6 +1,7 @@
 # services/collector/recorder.py
 """SessionRecorder v2：写 MPEG-TS，session 关闭时 remux 为 MP4。"""
 
+import collections
 import os
 import shutil
 import subprocess
@@ -9,6 +10,9 @@ from pathlib import Path
 from typing import Optional
 
 FFMPEG_BIN = shutil.which("ffmpeg") or "ffmpeg"
+
+# Keep ~1 MB of recent TS data (256 × 4096 B) — enough for at least one I-frame
+_PREVIEW_BUF_CHUNKS = 256
 
 
 class SessionRecorder:
@@ -30,19 +34,20 @@ class SessionRecorder:
 
         self.ts_file    = open(self.ts_path, "wb")
         self.media_chunks = 0
-        self._last_ts_chunk: Optional[bytes] = None
+        self._preview_buf: collections.deque = collections.deque(maxlen=_PREVIEW_BUF_CHUNKS)
 
     def write_media(self, payload: bytes):
         """将 MPEG-TS 字节块写入临时 .ts 文件。"""
         self.ts_file.write(payload)
         self.ts_file.flush()
-        self._last_ts_chunk = payload
+        self._preview_buf.append(payload)
         self.media_chunks += 1
 
     def extract_preview(self) -> Optional[bytes]:
-        """从最新 TS 块提取一帧 JPEG 用于 MJPEG 推流。"""
-        if not self._last_ts_chunk:
+        """从最近 ~1MB TS 数据提取一帧 JPEG 用于 MJPEG 推流。"""
+        if not self._preview_buf:
             return None
+        ts_data = b"".join(self._preview_buf)
         try:
             result = subprocess.run(
                 [FFMPEG_BIN, "-y",
@@ -50,7 +55,7 @@ class SessionRecorder:
                  "-vframes", "1", "-f", "image2",
                  "-c:v", "mjpeg", "-q:v", "5",
                  "pipe:1"],
-                input=self._last_ts_chunk,
+                input=ts_data,
                 capture_output=True,
                 timeout=3,
             )

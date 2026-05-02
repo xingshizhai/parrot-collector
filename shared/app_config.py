@@ -26,7 +26,10 @@ class AppConfig:
 
     @property
     def db_path(self) -> str:
-        return str(Path(self.data_dir) / "parrot.db")
+        # SQLite does not work over CIFS/NFS — always use local storage
+        local_dir = Path.home() / ".local" / "share" / "parrot"
+        local_dir.mkdir(parents=True, exist_ok=True)
+        return str(local_dir / "parrot.db")
 
     @property
     def models_dir(self) -> str:
