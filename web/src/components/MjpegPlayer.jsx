@@ -14,6 +14,7 @@ export default function MjpegPlayer({ src = '/api/stream.mjpeg', style = {} }) {
   const handleError = () => {
     setError(true)
     setLoaded(false)
+    clearTimeout(retryRef.current)
     retryRef.current = setTimeout(() => {
       setKey(k => k + 1)
       setError(false)
