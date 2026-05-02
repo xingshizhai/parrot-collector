@@ -1,12 +1,13 @@
 # services/web_backend/main.py
 import dataclasses
 import os
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from shared.app_config import config, load_config, save_config
@@ -62,6 +63,22 @@ def update_config(body: dict):
             setattr(config, k, v)
     save_config(config)
     return {"ok": True}
+
+
+@app.get("/api/config/disk")
+def disk_usage():
+    """返回 data_dir 所在分区的磁盘使用情况。"""
+    try:
+        usage = shutil.disk_usage(config.data_dir)
+        return {
+            "data_dir":     config.data_dir,
+            "total_gb":     round(usage.total / 1024**3, 1),
+            "used_gb":      round(usage.used  / 1024**3, 1),
+            "free_gb":      round(usage.free  / 1024**3, 1),
+            "used_percent": round(usage.used / usage.total * 100, 1),
+        }
+    except OSError as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
 
 
 @app.get("/api/events")

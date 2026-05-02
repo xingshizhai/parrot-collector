@@ -21,3 +21,19 @@ async def test_health_reachable():
             return_value=httpx.Response(200, json={"ok": True}))
         result = await get_service_health("http://localhost:8100", "collector")
     assert result["ok"] is True
+
+
+def test_disk_usage_endpoint():
+    """disk_usage 端点返回正确字段。"""
+    import services.web_backend.main as wm
+    from fastapi.testclient import TestClient
+    client = TestClient(wm.app)
+    r = client.get("/api/config/disk")
+    assert r.status_code == 200
+    data = r.json()
+    assert "data_dir"     in data
+    assert "total_gb"     in data
+    assert "used_gb"      in data
+    assert "free_gb"      in data
+    assert "used_percent" in data
+    assert data["total_gb"] > 0

@@ -8,7 +8,7 @@ import logging
 import httpx
 
 from services.collector.events import EventBroadcaster
-from services.web_backend.config import config
+from shared.app_config import config
 
 logger = logging.getLogger(__name__)
 frontend_broadcaster = EventBroadcaster()
