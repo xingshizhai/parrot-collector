@@ -1,7 +1,9 @@
 # services/web_backend/routers/media.py
 """媒体库 API：列举/流式传输/缩略图/删除录制 MP4 文件。"""
 
+import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -18,18 +20,27 @@ router = APIRouter(prefix="/api/media", tags=["media"])
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 CHUNK  = 1024 * 256  # 256 KB per read chunk
 
+_db_factory = None
 
-def _db():
-    return get_session_factory(config.db_path)
+
+def _get_db():
+    global _db_factory
+    if _db_factory is None:
+        _db_factory = get_session_factory(config.db_path)
+    return _db_factory
 
 
 def _find_mp4(session_id: str) -> Optional[Path]:
     """从 DB 或文件系统找到 MP4 路径。"""
+    if not re.fullmatch(r'[A-Za-z0-9_\-]+', session_id):
+        return None
     try:
-        with _db()() as s:
+        with _get_db()() as s:
             row = s.get(RecordingSession, session_id)
-            if row and row.file_mp4 and Path(row.file_mp4).exists():
-                return Path(row.file_mp4)
+            if row and row.file_mp4:
+                p = Path(row.file_mp4).resolve()
+                if p.is_relative_to(Path(config.data_dir).resolve()) and p.exists():
+                    return p
     except Exception:
         pass
     # fallback：扫描 data_dir
@@ -45,14 +56,20 @@ def list_media(date: Optional[str] = None, page: int = 1, limit: int = 20):
     root = Path(config.data_dir)
     for mp4 in sorted(root.rglob("parrot_*.mp4"), reverse=True):
         session_id = mp4.stem.replace("parrot_", "")
-        file_date  = "/".join(mp4.parts[-4:-1])  # YYYY/MM/DD
+        try:
+            rel = mp4.relative_to(root)
+            if len(rel.parts) >= 4:  # YYYY/MM/DD/filename
+                file_date = "/".join(rel.parts[:3])
+            else:
+                file_date = "unknown"
+        except ValueError:
+            file_date = "unknown"
         if date and not file_date.startswith(date.replace("-", "/")):
             continue
         stat = mp4.stat()
         meta   = {}
         json_p = mp4.with_suffix(".json")
         if json_p.exists():
-            import json
             try:
                 meta = json.loads(json_p.read_text())
             except Exception:
@@ -64,7 +81,7 @@ def list_media(date: Optional[str] = None, page: int = 1, limit: int = 20):
             "size_bytes":    stat.st_size,
             "duration_s":    meta.get("duration_ms", 0) // 1000,
             "resolution":    meta.get("resolution", ""),
-            "created_at":    mp4.stat().st_mtime,
+            "created_at":    stat.st_mtime,
             "has_thumbnail": True,
         })
 
@@ -170,7 +187,7 @@ def delete_media(session_id: str):
             deleted.append(str(p))
 
     try:
-        with _db()() as s:
+        with _get_db()() as s:
             row = s.get(RecordingSession, session_id)
             if row:
                 row.file_mp4 = None
