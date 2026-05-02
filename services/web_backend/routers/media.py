@@ -45,7 +45,8 @@ def _find_mp4(session_id: str) -> Optional[Path]:
         pass
     # fallback：扫描 data_dir
     for mp4 in Path(config.data_dir).rglob(f"parrot_{session_id}.mp4"):
-        return mp4
+        if mp4.is_relative_to(Path(config.data_dir).resolve()):
+            return mp4
     return None
 
 
