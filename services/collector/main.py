@@ -51,6 +51,7 @@ def get_status():
         "client_address": state.client_address,
         "session_id":     state.session_id,
         "capturing":      state.capturing,
+        "camera_open":    state.camera_open,
         "video_frames":   state.total_video_frames,
         "audio_frames":   state.total_audio_frames,
         "audio_level_db": round(state.audio_level_db, 1),

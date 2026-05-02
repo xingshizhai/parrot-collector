@@ -24,6 +24,7 @@ class CollectorState:
         self.total_video_frames = 0
         self.total_audio_frames = 0
         self.audio_level_db: float = -60.0
+        self.camera_open: bool = False
         self._ws: Optional[WebSocket] = None
         self.recorder = None  # SessionRecorder instance
 
@@ -101,19 +102,16 @@ async def handle_ws(
                     await _handle_control(
                         frame.payload, output_dir, db_factory,
                         broadcaster, processor_url)
-                elif frame.frame_type == FrameType.VIDEO:
+                elif frame.frame_type == FrameType.MEDIA:
                     state.total_video_frames += 1
                     if state.recorder:
-                        state.recorder.write_video(frame.payload)
+                        state.recorder.write_media(frame.payload)
+                elif frame.frame_type == FrameType.VIDEO:
+                    # 向后兼容旧版 rk_collector
+                    state.total_video_frames += 1
                 elif frame.frame_type == FrameType.AUDIO:
+                    # 向后兼容旧版 rk_collector
                     state.total_audio_frames += 1
-                    if state.recorder:
-                        state.recorder.write_audio(frame.payload)
-                    samples = struct.unpack(f"<{len(frame.payload)//2}h", frame.payload)
-                    if samples:
-                        rms = (sum(s*s for s in samples) / len(samples)) ** 0.5
-                        state.audio_level_db = (
-                            20.0 * math.log10(rms / 32768.0) if rms > 0 else -100.0)
 
     except WebSocketDisconnect:
         pass
@@ -150,10 +148,10 @@ def _update_session_on_close(db_factory, session_id: str, result: dict):
         sess = db_sess.get(RecordingSession, session_id)
         if sess:
             sess.end_time = datetime.now(timezone.utc).isoformat()
-            sess.video_frames = result["video_frames"]
-            sess.audio_frames = result["audio_frames"]
-            sess.file_mp4 = result["file_mp4"]
-            sess.file_wav = result["file_wav"]
+            sess.video_frames = result.get("media_chunks", result.get("video_frames", 0))
+            sess.audio_frames = result.get("audio_frames", 0)
+            sess.file_mp4     = result.get("file_mp4")
+            sess.file_wav     = result.get("file_wav")
             sess.process_status = "pending"
             db_sess.commit()
 
@@ -167,8 +165,12 @@ async def _handle_json(text: str, broadcaster):
     if cmd == "status_report":
         state.capturing = msg.get("capturing", state.capturing)
     elif cmd == "capture_started":
+        state.camera_open = True
         state.capturing = True
     elif cmd == "capture_stopped":
+        state.capturing = False
+    elif cmd == "camera_closed":
+        state.camera_open = False
         state.capturing = False
     await broadcaster.publish("device_status", {
         "capturing": state.capturing, "cmd": cmd})
