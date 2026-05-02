@@ -170,6 +170,8 @@ async def _handle_json(text: str, broadcaster):
     cmd = msg.get("cmd")
     if cmd == "status_report":
         state.capturing = msg.get("capturing", state.capturing)
+        if "camera_open" in msg:
+            state.camera_open = msg["camera_open"]
     elif cmd == "capture_started":
         state.camera_open = True
         state.capturing = True
