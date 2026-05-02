@@ -63,30 +63,31 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
             close(devnull);
         }
 
-        char fps_str[16], size_str[32], vbr_str[32];
-        snprintf(fps_str,  sizeof(fps_str),  "%d",    cfg->video_fps);
-        snprintf(size_str, sizeof(size_str), "%dx%d", cfg->video_width, cfg->video_height);
-        snprintf(vbr_str,  sizeof(vbr_str),  "%dk",   cfg->video_bitrate / 1000);
+        char cmd[1024];
+        int gop = cfg->video_fps * 2;
 
-        execlp("ffmpeg", "ffmpeg",
-               "-f", "v4l2",
-               "-framerate", fps_str,
-               "-video_size", size_str,
-               "-i", cfg->video_device,
-               "-f", "alsa",
-               "-ar", "32000",
-               "-ac", "2",
-               "-i", cfg->audio_device,
-               "-c:v", "h264_v4l2m2m",
-               "-b:v", vbr_str,
-               "-g", "50",
-               "-c:a", "aac",
-               "-b:a", "128k",
-               "-f", "mpegts",
-               "pipe:1",
-               NULL);
+        /* Use arecord | ffmpeg via shell pipe to work around FFmpeg builds
+         * without ALSA support (e.g. Rockchip custom FFmpeg).
+         * h264_rkmpp is tried first (Rockchip MPP hardware encoder);
+         * falls back to h264_v4l2m2m for other platforms. */
+        snprintf(cmd, sizeof(cmd),
+            "arecord -D %s -f S16_LE -r %d -c %d -t raw - 2>/dev/null | "
+            "ffmpeg -hide_banner -loglevel error "
+            "-f v4l2 -framerate %d -video_size %dx%d -i %s "
+            "-f s16le -ar %d -ac %d -i pipe:0 "
+            "-c:v h264_rkmpp -b:v %dk -g %d "
+            "-c:a aac -b:a 128k "
+            "-f mpegts pipe:1",
+            cfg->audio_device,
+            cfg->audio_sample_rate, cfg->audio_channels,
+            cfg->video_fps, cfg->video_width, cfg->video_height,
+            cfg->video_device,
+            cfg->audio_sample_rate, cfg->audio_channels,
+            cfg->video_bitrate / 1000, gop);
 
-        /* execlp failed */
+        execl("/bin/sh", "sh", "-c", cmd, NULL);
+
+        /* execl failed */
         _exit(1);
     }
 

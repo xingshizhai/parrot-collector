@@ -128,7 +128,7 @@ async def handle_ws(
                 _update_session_on_close(db_factory, state.session_id, result)
                 await broadcaster.publish("session_end", {
                     "session_id": state.session_id,
-                    "video_frames": result["video_frames"],
+                    "media_chunks": result.get("media_chunks", 0),
                 })
                 # 录制结束后自动触发 processor 分析
                 try:
