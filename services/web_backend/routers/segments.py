@@ -1,3 +1,4 @@
+import re
 import httpx as _httpx
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse, Response
@@ -47,13 +48,17 @@ def set_label(segment_id: str, body: dict):
 
 
 @router.get("/{segment_id}/audio")
-async def segment_audio_proxy(segment_id: str):
+async def get_segment_audio(segment_id: str):
     """代理 processor-service 的片段音频文件。"""
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}', segment_id):
+        return JSONResponse({"error": "not found"}, status_code=404)
     try:
         async with _httpx.AsyncClient(timeout=10.0) as c:
             r = await c.get(f"{config.processor_url}/segments/{segment_id}/audio")
             if r.status_code == 404:
                 return JSONResponse({"error": "not found"}, status_code=404)
+            if r.status_code >= 400:
+                return JSONResponse({"error": "upstream error"}, status_code=503)
             return Response(content=r.content, media_type="audio/wav")
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=503)
