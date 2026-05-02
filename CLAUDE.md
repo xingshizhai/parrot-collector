@@ -77,20 +77,36 @@ See `docs/windows-setup.md` for detailed Windows setup.
 ## Key Technical Decisions
 
 - **Video**: MPP hardware H.264 encoding on RK3568, ~5% CPU vs ~60% on Pi 2B
-- **Audio**: ALSA PCM capture, 32kHz/16bit/stereo (C920 USB mic native rate)
-- **Protocol**: PARROT v1 binary frames (video/audio) + JSON text frames (bidirectional control)
-- **Ports**: rk_collector connects to 8765 (WS), PC serves 8766 (HTTP)
-- **Frame format**: NV12 preferred for MPP encoder (YUYV supported with --fmt yuyv)
-- **Control**: PC Web UI can start/stop capture and change config remotely via JSON over WebSocket
-- **Deployment**: `deploy/install.sh` one-command install with systemd auto-start on RK3568
+- **Audio+Video**: FFmpeg on RK3568 (h264_v4l2m2m + ALSA) → MPEG-TS → PARROT MEDIA frame (0x03)
+- **Protocol**: PARROT v1 — MEDIA(0x03) for MPEG-TS + CONTROL(0xFF) for JSON
+- **Ports**: rk_collector connects to 8100 (WS+HTTP), web-backend :8000, processor :8101
+- **Recording**: .ts written during session, remuxed to single .mp4 (A+V) on session close
+- **Config**: All PC services read from `parrot.config.json` (project root), no env vars
+- **Control**: start_capture / stop_capture / close_camera commands via WebSocket JSON
+- **Preview**: MJPEG stream at GET /stream.mjpeg (multipart/x-mixed-replace)
+- **Deployment**: `deploy/install-pc.sh` (PC) + `deploy/install-gpu.sh` (GPU workstation)
 
 ## Implementation Status
 
-- [x] RK3568 C collector: MPP H.264 hardware encoding, bidirectional control
-- [x] PC Python receiver: WS server + HTTP monitoring UI + FFmpeg recording (Windows/macOS/Linux)
-- [x] Web UI: Start/Stop capture buttons, config panel, device status display
-- [x] Deployment: `deploy/install.sh` one-command install with systemd auto-start
-- [x] Analysis tools: audio features, segmentation, classification, timeline sync
-- [x] Training tools: dataset prep, CNN training, LLM-assisted labeling
-- [ ] RK3568 hardware testing (requires MPP SDK environment)
-- [ ] ESP32-S3-BOX-3 firmware (Phase 1 plan in `docs/plans/`)
+### Phase 1+2 (完成)
+- [x] RK3568 采集端：FFmpeg h264_v4l2m2m + ALSA → MPEG-TS，close_camera 命令
+- [x] PC Python 微服务：collector :8100 / processor :8101 / web-backend :8000
+- [x] Web UI (React + Ant Design)：Dashboard、Sessions、Segments、Training、Config
+- [x] GPU 工作站服务：training :8200 / llm :8201（192.168.1.88）
+- [x] 统一配置 `parrot.config.json`（data_dir 可配置，支持 NAS）
+- [x] MJPEG 预览流 /stream.mjpeg
+- [x] 磁盘用量 /api/config/disk
+- [x] 分析工具链：audio_analysis → segment → classify
+- [x] 训练工具：CNN/TinyML + LLM 辅助标注
+
+### Phase 3 (进行中)
+- [x] Phase 3.1+3.2 后端（FFmpeg 采集、MPEG-TS 协议、统一配置）— 33 tests passing
+- [ ] Phase 3.3 Web 前端（采集页、媒体库、Config 更新）— 见 `docs/superpowers/plans/2026-05-02-phase3.3-web.md`
+- [ ] Task 11: RK3568 部署新版（设备上线后执行）— 见 `docs/superpowers/handoff/2026-05-02-phase3-handoff.md`
+- [ ] ESP32-S3-BOX-3 firmware
+
+## 下一步开发入口
+
+- **交接文档**：`docs/superpowers/handoff/2026-05-02-phase3-handoff.md`
+- **Phase 3.3 计划**：`docs/superpowers/plans/2026-05-02-phase3.3-web.md`（Tasks 13-20）
+- **设计规格**：`docs/superpowers/specs/2026-05-02-collect-redesign.md`
