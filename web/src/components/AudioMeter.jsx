@@ -1,14 +1,8 @@
 // web/src/components/AudioMeter.jsx
-import { useState } from 'react'
-import { useSSE } from '../hooks/useSSE'
-
-export default function AudioMeter() {
-  const [level, setLevel] = useState(-60)
-
-  useSSE(evt => {
-    if (typeof evt.audio_level === 'number') setLevel(evt.audio_level)
-    if (typeof evt.audio_level_db === 'number') setLevel(evt.audio_level_db)
-  })
+// Audio level comes from the 2-second device poll (status.audio_level_db).
+// The MPEG-TS architecture embeds audio in the mux; there are no separate
+// per-frame audio level events from the device.
+export default function AudioMeter({ level = -60 }) {
 
   const pct    = Math.max(0, Math.min(100, (level + 60) / 60 * 100))
   const color  = pct > 80 ? '#ff7b72' : pct > 50 ? '#ffa657' : '#3fb950'

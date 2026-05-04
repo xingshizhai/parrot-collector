@@ -72,7 +72,7 @@ export default function Collect() {
               src={connected ? '/api/stream.mjpeg' : ''}
               style={{ minHeight: 300 }}
             />
-            <AudioMeter />
+            <AudioMeter level={status?.audio_level_db ?? -60} />
             {status?.resolution && (
               <div style={{ padding: '4px 10px 8px',
                             fontSize: 11, color: '#484f58' }}>
@@ -118,8 +118,7 @@ export default function Collect() {
                 ['Session ID', status?.session_id
                     ? <code style={{ fontSize: 11 }}>{status.session_id.slice(-8)}</code>
                     : '--'],
-                ['视频块',  status?.video_frames ?? 0],
-                ['音频帧',  status?.audio_frames ?? 0],
+                ['媒体块 (含音频)', status?.video_frames ?? 0],
                 ['音频电平', `${status?.audio_level_db?.toFixed(1) ?? '-60.0'} dBFS`],
               ].map(([label, val]) => (
                 <div key={label} style={{

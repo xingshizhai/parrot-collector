@@ -1,7 +1,11 @@
 # services/collector/main.py
 import asyncio
+import glob
 import os
+import subprocess
+import shutil
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, Response
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,8 +23,31 @@ OUTPUT_DIR    = _cfg.data_dir
 PROCESSOR_URL = _cfg.processor_url
 
 
+def _remux_orphaned_ts(output_dir: str) -> None:
+    """启动时将上次异常退出遗留的 .ts 文件 remux 为 .mp4。"""
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    for ts in Path(output_dir).rglob("*.ts"):
+        mp4 = ts.with_suffix(".mp4")
+        if mp4.exists():
+            ts.unlink()  # mp4 already there — discard ts
+            continue
+        try:
+            r = subprocess.run(
+                [ffmpeg_bin, "-y", "-i", str(ts),
+                 "-c", "copy", "-movflags", "+faststart", str(mp4)],
+                capture_output=True, timeout=120,
+            )
+            if r.returncode == 0:
+                ts.unlink()
+            # on failure: leave ts intact so user can recover manually
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Run remux in background so the app starts accepting connections immediately
+    asyncio.create_task(asyncio.to_thread(_remux_orphaned_ts, OUTPUT_DIR))
     yield
 
 
@@ -123,47 +150,37 @@ async def sse_events():
 
 
 # ── MJPEG 推流 ─────────────────────────────────────────────
-_mjpeg_queues: list[asyncio.Queue] = []
+# 轮询方案：每位订阅者自己 sleep 轮询 _latest_frame_id，完全避免队列溢出问题。
 _latest_jpeg: bytes | None = None
+_latest_frame_id: int = 0
 
 
-def push_jpeg(jpeg: bytes):
-    """从 ws_receiver 收到新 TS 块后调用，更新最新 JPEG 并推送给所有订阅者。"""
-    global _latest_jpeg
+def push_jpeg(jpeg: bytes) -> None:
+    """更新最新预览帧。订阅者通过轮询 _latest_frame_id 检测到新帧。"""
+    global _latest_jpeg, _latest_frame_id
     _latest_jpeg = jpeg
-    dead = []
-    for q in list(_mjpeg_queues):
-        try:
-            q.put_nowait(jpeg)
-        except asyncio.QueueFull:
-            dead.append(q)
-    for q in dead:
-        if q in _mjpeg_queues:
-            _mjpeg_queues.remove(q)
+    _latest_frame_id += 1
 
 
 @app.get("/stream.mjpeg")
 async def mjpeg_stream():
     """multipart/x-mixed-replace MJPEG 流，浏览器用 <img src=...> 直接播放。"""
     async def generate():
-        q: asyncio.Queue = asyncio.Queue(maxsize=2)
-        _mjpeg_queues.append(q)
-        boundary = b"--mjpegframe"
-        # 立即推送最新帧
-        if _latest_jpeg:
-            yield (boundary + b"\r\nContent-Type: image/jpeg\r\n\r\n"
-                   + _latest_jpeg + b"\r\n")
-        try:
-            while True:
-                try:
-                    jpeg = await asyncio.wait_for(q.get(), timeout=5.0)
-                    yield (boundary + b"\r\nContent-Type: image/jpeg\r\n\r\n"
-                           + jpeg + b"\r\n")
-                except asyncio.TimeoutError:
-                    yield boundary + b"\r\n\r\n"  # keepalive
-        finally:
-            if q in _mjpeg_queues:
-                _mjpeg_queues.remove(q)
+        last_id = -1
+        while True:
+            fid = _latest_frame_id
+            if fid != last_id and _latest_jpeg is not None:
+                last_id = fid
+                jpeg = _latest_jpeg  # capture before yielding to avoid race
+                part = (
+                    b"--mjpegframe\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n"
+                    + jpeg + b"\r\n"
+                )
+                yield part
+            else:
+                await asyncio.sleep(0.2)
 
     return StreamingResponse(
         generate(),

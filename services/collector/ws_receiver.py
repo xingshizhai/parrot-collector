@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import struct
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -27,9 +28,19 @@ class CollectorState:
         self.camera_open: bool = False
         self._ws: Optional[WebSocket] = None
         self.recorder = None  # SessionRecorder instance
+        self._preview_task: Optional[asyncio.Task] = None
+        self._last_preview_time: float = 0.0
 
 
 state = CollectorState()
+
+
+async def _extract_and_push(recorder) -> None:
+    """Run FFmpeg in a thread so the WS event loop is never blocked."""
+    from services.collector.main import push_jpeg
+    jpeg = await asyncio.to_thread(recorder.extract_preview)
+    if jpeg:
+        push_jpeg(jpeg)
 
 
 async def send_command(cmd: dict) -> bool:
@@ -106,12 +117,14 @@ async def handle_ws(
                     state.total_video_frames += 1
                     if state.recorder:
                         state.recorder.write_media(frame.payload)
-                        # 每 10 块提取一帧 JPEG 推流（节省 CPU）
-                        if state.total_video_frames % 10 == 0:
-                            from services.collector.main import push_jpeg
-                            jpeg = state.recorder.extract_preview()
-                            if jpeg:
-                                push_jpeg(jpeg)
+                        # Extract preview at most once per second, non-blocking
+                        now = time.monotonic()
+                        if (now - state._last_preview_time >= 1.0
+                                and (state._preview_task is None
+                                     or state._preview_task.done())):
+                            state._last_preview_time = now
+                            state._preview_task = asyncio.create_task(
+                                _extract_and_push(state.recorder))
                 elif frame.frame_type == FrameType.VIDEO:
                     # 向后兼容旧版 rk_collector
                     state.total_video_frames += 1

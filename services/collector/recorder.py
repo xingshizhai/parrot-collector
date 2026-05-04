@@ -44,7 +44,11 @@ class SessionRecorder:
         self.media_chunks += 1
 
     def extract_preview(self) -> Optional[bytes]:
-        """从最近 ~1MB TS 数据提取一帧 JPEG 用于 MJPEG 推流。"""
+        """从最近 TS 数据提取一帧 JPEG 用于 MJPEG 推流。
+
+        GOP = fps*2 ≈ 60-120 chunks，需要保留至少一个完整 GOP 的数据才能
+        保证 FFmpeg 能找到 I 帧。使用全部 256 块（~1 MB，约 2-4 个 GOP）。
+        """
         if not self._preview_buf:
             return None
         ts_data = b"".join(self._preview_buf)

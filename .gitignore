@@ -39,6 +39,8 @@ models/
 MEMORY.md
 web/dist/
 web/node_modules/
+web/test-results/
+web/playwright-report/
 .superpowers/
 __pycache__/
 *.pyc

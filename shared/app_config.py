@@ -26,6 +26,11 @@ class AppConfig:
 
     @property
     def db_path(self) -> str:
+        # PARROT_DB overrides the path (used by tests to get an isolated DB)
+        env_db = os.environ.get("PARROT_DB")
+        if env_db:
+            Path(env_db).parent.mkdir(parents=True, exist_ok=True)
+            return env_db
         # SQLite does not work over CIFS/NFS — always use local storage
         local_dir = Path.home() / ".local" / "share" / "parrot"
         local_dir.mkdir(parents=True, exist_ok=True)
