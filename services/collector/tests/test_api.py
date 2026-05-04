@@ -15,6 +15,7 @@ _tmp_cfg = os.path.join(_tmp_dir, "parrot.config.json")
 with open(_tmp_cfg, "w") as _f:
     json.dump({"data_dir": _tmp_dir}, _f)
 os.environ["PARROT_CONFIG"] = _tmp_cfg
+os.environ["PARROT_DB"] = os.path.join(_tmp_dir, "test.db")
 
 
 def make_client():

@@ -23,10 +23,18 @@ def test_load_custom(monkeypatch, tmp_path):
     assert cfg.collector_url == "http://localhost:8100"  # 默认值保留
 
 
-def test_db_path_property():
+def test_db_path_property(monkeypatch, tmp_path):
     from shared.app_config import AppConfig
+    # default: always local storage (avoid CIFS issues)
+    monkeypatch.delenv("PARROT_DB", raising=False)
     cfg = AppConfig(data_dir="/data/parrot")
-    assert cfg.db_path == "/data/parrot/parrot.db"
+    assert cfg.db_path.endswith("parrot.db")
+    assert "parrot" in cfg.db_path
+
+    # PARROT_DB env override (used in tests)
+    override = str(tmp_path / "test.db")
+    monkeypatch.setenv("PARROT_DB", override)
+    assert cfg.db_path == override
 
 
 def test_save_config(monkeypatch, tmp_path):

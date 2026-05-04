@@ -21,11 +21,11 @@ def test_write_media_creates_ts(tmp_path):
 
 
 def test_last_ts_chunk_for_preview(tmp_path):
-    """write_media 保存最后一个 TS 块用于预览提取。"""
+    """write_media 将 TS 块加入预览缓冲区，顺序与写入一致。"""
     rec = SessionRecorder(str(tmp_path), "20260502_000001")
     rec.write_media(b"chunk_1")
     rec.write_media(b"chunk_2")
-    assert rec._last_ts_chunk == b"chunk_2"
+    assert list(rec._preview_buf) == [b"chunk_1", b"chunk_2"]
     rec.ts_file.close()
 
 
