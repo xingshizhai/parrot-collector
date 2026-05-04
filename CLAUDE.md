@@ -101,7 +101,7 @@ See `docs/windows-setup.md` for detailed Windows setup.
 
 ### Phase 3 (进行中)
 - [x] Phase 3.1+3.2 后端（FFmpeg 采集、MPEG-TS 协议、统一配置）— 33 tests passing
-- [ ] Phase 3.3 Web 前端（采集页、媒体库、Config 更新）— 见 `docs/superpowers/plans/2026-05-02-phase3.3-web.md`
+- [x] Phase 3.3 Web 前端（采集页、媒体库、Config 更新）— Tasks 13-20 全部完成，已合并到 develop
 - [ ] Task 11: RK3568 部署新版（设备上线后执行）— 见 `docs/superpowers/handoff/2026-05-02-phase3-handoff.md`
 - [ ] ESP32-S3-BOX-3 firmware
 

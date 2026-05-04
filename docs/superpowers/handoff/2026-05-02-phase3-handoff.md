@@ -2,7 +2,7 @@
 
 **日期：** 2026-05-02  
 **分支：** `develop`（比 `origin/develop` 领先 42 commits）  
-**当前状态：** Phase 3.1+3.2 后端全部完成；Phase 3.3（Web 前端）和 Task 11（RK3568 部署）待执行
+**当前状态：** Phase 3.1+3.2+3.3 全部完成（develop 分支）；Task 11（RK3568 部署，需设备在线）待执行
 
 ---
 
@@ -78,14 +78,14 @@ curl -s http://localhost:8100/status | python3 -m json.tool
 
 | Task | 内容 | 依赖 | 状态 |
 |------|------|------|------|
-| 13 | `services/web_backend/routers/media.py` — 媒体库后端 API | Phase 3.1+3.2 ✅ | ⏳ 待执行 |
-| 14 | `routers/segments.py` 加音频代理 `/api/segments/{id}/audio` | Task 13 | ⏳ 待执行 |
-| 15 | `MjpegPlayer.jsx` + `AudioMeter.jsx` 组件 | Phase 3.1+3.2 ✅ | ⏳ 待执行 |
-| 16 | `Collect.jsx` 采集控制页 | Task 15 | ⏳ 待执行 |
-| 17 | `VideoPlayer.jsx` + `MediaLibrary.jsx` | Task 13 | ⏳ 待执行 |
-| 18 | `Config.jsx` 更新 — data_dir + 磁盘用量 | Phase 3.1+3.2 ✅ | ⏳ 待执行 |
-| 19 | `AppLayout.jsx` + `App.jsx` — 注册 7 个页面路由 | Tasks 15-18 | ⏳ 待执行 |
-| 20 | 全量测试 + 重启服务验证 | Task 19 | ⏳ 待执行 |
+| 13 | `services/web_backend/routers/media.py` — 媒体库后端 API | Phase 3.1+3.2 ✅ | ✅ 完成 |
+| 14 | `routers/segments.py` 加音频代理 `/api/segments/{id}/audio` | Task 13 | ✅ 完成 |
+| 15 | `MjpegPlayer.jsx` + `AudioMeter.jsx` 组件 | Phase 3.1+3.2 ✅ | ✅ 完成 |
+| 16 | `Collect.jsx` 采集控制页 | Task 15 | ✅ 完成 |
+| 17 | `VideoPlayer.jsx` + `MediaLibrary.jsx` | Task 13 | ✅ 完成 |
+| 18 | `Config.jsx` 更新 — data_dir + 磁盘用量 | Phase 3.1+3.2 ✅ | ✅ 完成 |
+| 19 | `AppLayout.jsx` + `App.jsx` — 注册 7 个页面路由 | Tasks 15-18 | ✅ 完成 |
+| 20 | 全量测试 + 重启服务验证 | Task 19 | ✅ 完成 |
 
 ---
 
