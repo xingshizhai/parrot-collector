@@ -1,4 +1,6 @@
+import httpx
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from services.web_backend.aggregator import proxy_get, proxy_post, config
 
 router = APIRouter(prefix="/api/devices", tags=["devices"])
@@ -27,3 +29,21 @@ async def list_devices():
 @router.post("/{device_id}/control")
 async def control(device_id: str, body: dict):
     return await proxy_post(f"{config.collector_url}/control", body)
+
+
+@router.get("/events")
+async def device_events():
+    """SSE proxy: forwards collector events to the browser in real time."""
+    async def forward():
+        try:
+            async with httpx.AsyncClient(timeout=None) as client:
+                async with client.stream("GET", f"{config.collector_url}/events") as resp:
+                    async for chunk in resp.aiter_bytes():
+                        yield chunk
+        except Exception:
+            pass
+    return StreamingResponse(
+        forward(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

@@ -1,3 +1,4 @@
+import { useState, useEffect, useRef } from 'react'
 import { Row, Col, Card, Button, Space, message } from 'antd'
 import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -7,6 +8,17 @@ import api from '../api/client'
 
 export default function Collect() {
   const qc = useQueryClient()
+  const [audioLevel, setAudioLevel] = useState(-60)
+  const esRef = useRef(null)
+
+  useEffect(() => {
+    const es = new EventSource('/api/devices/events')
+    esRef.current = es
+    es.addEventListener('audio_level', (e) => {
+      try { setAudioLevel(JSON.parse(e.data).level) } catch {}
+    })
+    return () => es.close()
+  }, [])
 
   const { data: status } = useQuery({
     queryKey:  ['collector-status'],
@@ -72,7 +84,7 @@ export default function Collect() {
               src={connected ? '/api/stream.mjpeg' : ''}
               style={{ minHeight: 300 }}
             />
-            <AudioMeter level={status?.audio_level_db ?? -60} />
+            <AudioMeter level={audioLevel} />
             {status?.resolution && (
               <div style={{ padding: '4px 10px 8px',
                             fontSize: 11, color: '#484f58' }}>
@@ -119,7 +131,7 @@ export default function Collect() {
                     ? <code style={{ fontSize: 11 }}>{status.session_id.slice(-8)}</code>
                     : '--'],
                 ['媒体块 (含音频)', status?.video_frames ?? 0],
-                ['音频电平', `${status?.audio_level_db?.toFixed(1) ?? '-60.0'} dBFS`],
+                ['音频电平', `${audioLevel.toFixed(1)} dBFS`],
               ].map(([label, val]) => (
                 <div key={label} style={{
                   display: 'flex', justifyContent: 'space-between',

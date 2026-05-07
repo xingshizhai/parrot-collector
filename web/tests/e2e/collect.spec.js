@@ -38,8 +38,10 @@ test.describe('SPA 刷新', () => {
 // ── 设备离线 ──────────────────────────────────────────────────────────
 test.describe('采集页 — 设备离线', () => {
   test('显示"设备未连接"警告', async ({ page }) => {
+    await mockDeviceDisconnected(page)
     await gotoAndWait(page, '/collect')
-    await expect(page.locator('text=设备未连接')).toBeVisible()
+    // Two elements match 'text=设备未连接' (banner + MjpegPlayer placeholder); pick the banner
+    await expect(page.locator('text=设备未连接').first()).toBeVisible()
   })
 
   test('开始采集按钮禁用', async ({ page }) => {
@@ -60,11 +62,11 @@ test.describe('实时预览 (MJPEG)', () => {
     await expect(page.locator('img[alt="live preview"]')).toBeVisible()
   })
 
-  test('设备离线时 img.src 为空（不发无效请求）', async ({ page }) => {
+  test('设备离线时不加载 MJPEG 流（无 img 元素）', async ({ page }) => {
+    await mockDeviceDisconnected(page)
     await gotoAndWait(page, '/collect')
-    const src = await page.locator('img[alt="live preview"]').getAttribute('src')
-    // Playwright returns null when attribute is absent; React sets src="" when offline
-    expect(src == null || src === '').toBe(true)
+    // MjpegPlayer renders no <img> when src is empty — verified by element count
+    await expect(page.locator('img[alt="live preview"]')).toHaveCount(0)
   })
 
   test('设备连接时 img.src 指向 /api/stream.mjpeg', async ({ page }) => {

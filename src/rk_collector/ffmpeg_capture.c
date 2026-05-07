@@ -63,10 +63,12 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
             close(devnull);
         }
 
-        char cmd[1024];
-        /* GOP fixed at 20 frames: at 10 fps → 2 s keyframe interval,
-         * at 25 fps → 0.8 s.  Using a frame-count that is small enough
-         * for any realistic camera fps keeps playback artifact-free. */
+        char cmd[2048];
+        /* GOP fixed at 20 frames: at 10 fps → 2 s keyframe interval.
+         * -r <fps> on the output enforces constant frame rate — FFmpeg
+         * duplicates the last frame during camera warm-up so the MPEG-TS
+         * timestamps are gapless from t=0, eliminating the "jump to 4th
+         * second" playback issue caused by V4L2 startup jitter. */
         int gop = 20;
 
         /* Use arecord | ffmpeg via shell pipe to work around FFmpeg builds
@@ -80,13 +82,14 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
             "-f s16le -ar %d -ac %d -i pipe:0 "
             "-c:v h264_rkmpp -b:v %dk -g %d "
             "-c:a aac -b:a 128k "
-            "-f mpegts pipe:1",
+            "-r %d -f mpegts pipe:1",
             cfg->audio_device,
             cfg->audio_sample_rate, cfg->audio_channels,
             cfg->video_fps, cfg->video_width, cfg->video_height,
             cfg->video_device,
             cfg->audio_sample_rate, cfg->audio_channels,
-            cfg->video_bitrate / 1000, gop);
+            cfg->video_bitrate / 1000, gop,
+            cfg->video_fps);
 
         execl("/bin/sh", "sh", "-c", cmd, NULL);
 

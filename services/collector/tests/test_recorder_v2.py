@@ -30,21 +30,25 @@ def test_last_ts_chunk_for_preview(tmp_path):
 
 
 def test_close_calls_remux(tmp_path):
-    """close() 用 ffmpeg remux .ts → .mp4，删除临时 .ts。"""
+    """close() re-encodes .ts → .mp4 with constant fps, deletes .ts."""
     rec = SessionRecorder(str(tmp_path), "20260502_000002")
     rec.write_media(b"x" * 100)
 
-    with patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+    # mock both the ffprobe fps-detect call and the ffmpeg remux call
+    mock_ffprobe = MagicMock(returncode=0, stdout=b"10/1", stderr=b"")
+    mock_ffmpeg  = MagicMock(returncode=0, stdout=b"", stderr=b"")
+    with patch("subprocess.run", side_effect=[mock_ffprobe, mock_ffmpeg]) as mock_run:
         result = rec.close()
 
-    assert mock_run.called
-    cmd = mock_run.call_args[0][0]
-    assert "ffmpeg" in cmd[0]
-    assert "-c" in cmd
-    assert "copy" in cmd
+    assert mock_run.call_count == 2
+    ffmpeg_cmd = mock_run.call_args_list[1][0][0]
+    assert "ffmpeg" in ffmpeg_cmd[0]
+    assert "-c:v" in ffmpeg_cmd
+    assert "libx264" in ffmpeg_cmd
+    assert "-r" in ffmpeg_cmd
+    assert "10" in ffmpeg_cmd
     assert result["file_mp4"].endswith(".mp4")
-    # .ts 应该被删除
+    # .ts should be deleted
     assert not rec.ts_path.exists()
 
 

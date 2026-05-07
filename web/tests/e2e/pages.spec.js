@@ -57,7 +57,8 @@ test.describe('导航切换', () => {
     await gotoAndWait(page, '/')
     await page.locator('.ant-menu-item', { hasText: '采集' }).click()
     await page.waitForURL('**/collect')
-    await expect(page.locator('text=设备未连接')).toBeVisible()
+    // Two elements can match 'text=设备未连接' (banner + MjpegPlayer placeholder)
+    await expect(page.locator('text=设备未连接').first()).toBeVisible()
   })
 
   test('点击"媒体库"菜单跳转到 /media', async ({ page }) => {

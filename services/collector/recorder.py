@@ -67,11 +67,16 @@ class SessionRecorder:
         except Exception:
             return None
 
-    def extract_audio_level(self) -> Optional[float]:
-        """Compute mean audio level (dBFS) from recent TS buffer via volumedetect."""
+    def extract_audio_level(self, recent_chunks: int = 60) -> Optional[float]:
+        """Compute mean audio level (dBFS) from recent TS data via volumedetect.
+
+        Uses only the last `recent_chunks` chunks (~1 s at 2 Mbps) so the
+        reading reflects current level rather than a long-term average.
+        """
         if not self._preview_buf:
             return None
-        ts_data = b"".join(self._preview_buf)
+        buf = list(self._preview_buf)
+        ts_data = b"".join(buf[-recent_chunks:] if recent_chunks < len(buf) else buf)
         try:
             result = subprocess.run(
                 [FFMPEG_BIN, "-hide_banner",
@@ -88,6 +93,24 @@ class SessionRecorder:
             pass
         return None
 
+    def _detect_fps(self) -> int:
+        """Probe the .ts file for video frame rate, defaulting to 10."""
+        try:
+            r = subprocess.run(
+                ["ffprobe", "-v", "quiet", "-select_streams", "v:0",
+                 "-show_entries", "stream=r_frame_rate",
+                 "-of", "default=noprint_wrappers=1:nokey=1",
+                 str(self.ts_path)],
+                capture_output=True, timeout=5,
+            )
+            val = r.stdout.decode().strip()  # e.g. "10/1"
+            if val and "/" in val:
+                num, den = val.split("/")
+                return max(1, round(int(num) / int(den)))
+        except Exception:
+            pass
+        return 10
+
     def close(self) -> dict:
         """关闭 .ts 文件，remux 为 .mp4，删除临时文件。"""
         if self.ts_file and not self.ts_file.closed:
@@ -95,17 +118,23 @@ class SessionRecorder:
 
         success = False
         if self.ts_path.exists() and self.media_chunks > 0:
+            fps = self._detect_fps()
             try:
+                # Re-encode video with forced constant frame rate to eliminate
+                # timestamp gaps caused by V4L2 frame drops during recording.
+                # ultrafast+crf22 is near-lossless for already-compressed H.264.
                 result = subprocess.run(
                     [FFMPEG_BIN, "-y",
                      "-fflags", "+discardcorrupt",
                      "-i", str(self.ts_path),
-                     "-c", "copy",
+                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "22",
+                     "-r", str(fps),
+                     "-c:a", "copy",
                      "-avoid_negative_ts", "make_zero",
                      "-movflags", "+faststart",
                      str(self.video_path)],
                     capture_output=True,
-                    timeout=60,
+                    timeout=300,
                 )
                 success = (result.returncode == 0)
             except Exception:

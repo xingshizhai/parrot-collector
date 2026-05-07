@@ -44,11 +44,12 @@ async def _extract_and_push(recorder) -> None:
         push_jpeg(jpeg)
 
 
-async def _extract_audio_level(recorder) -> None:
-    """Run FFmpeg volumedetect in a thread and update state.audio_level_db."""
+async def _extract_audio_level(recorder, broadcaster) -> None:
+    """Run FFmpeg volumedetect in a thread, update state, and push SSE event."""
     level = await asyncio.to_thread(recorder.extract_audio_level)
     if level is not None:
         state.audio_level_db = level
+        await broadcaster.publish("audio_level", {"level": round(level, 1)})
 
 
 async def send_command(cmd: dict) -> bool:
@@ -133,13 +134,13 @@ async def handle_ws(
                             state._last_preview_time = now
                             state._preview_task = asyncio.create_task(
                                 _extract_and_push(state.recorder))
-                        # Audio level at ~1 fps, non-blocking
-                        if (now - state._last_audio_time >= 1.0
+                        # Audio level at ~4 fps, non-blocking
+                        if (now - state._last_audio_time >= 0.25
                                 and (state._audio_task is None
                                      or state._audio_task.done())):
                             state._last_audio_time = now
                             state._audio_task = asyncio.create_task(
-                                _extract_audio_level(state.recorder))
+                                _extract_audio_level(state.recorder, broadcaster))
 
     except WebSocketDisconnect:
         pass
