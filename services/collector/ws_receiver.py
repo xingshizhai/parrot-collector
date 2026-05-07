@@ -23,24 +23,32 @@ class CollectorState:
         self.session_id: Optional[str] = None
         self.capturing = False
         self.total_video_frames = 0
-        self.total_audio_frames = 0
         self.audio_level_db: float = -60.0
         self.camera_open: bool = False
         self._ws: Optional[WebSocket] = None
         self.recorder = None  # SessionRecorder instance
         self._preview_task: Optional[asyncio.Task] = None
         self._last_preview_time: float = 0.0
+        self._audio_task: Optional[asyncio.Task] = None
+        self._last_audio_time: float = 0.0
 
 
 state = CollectorState()
 
 
 async def _extract_and_push(recorder) -> None:
-    """Run FFmpeg in a thread so the WS event loop is never blocked."""
+    """Run FFmpeg JPEG extraction in a thread so the WS event loop is never blocked."""
     from services.collector.main import push_jpeg
     jpeg = await asyncio.to_thread(recorder.extract_preview)
     if jpeg:
         push_jpeg(jpeg)
+
+
+async def _extract_audio_level(recorder) -> None:
+    """Run FFmpeg volumedetect in a thread and update state.audio_level_db."""
+    level = await asyncio.to_thread(recorder.extract_audio_level)
+    if level is not None:
+        state.audio_level_db = level
 
 
 async def send_command(cmd: dict) -> bool:
@@ -85,7 +93,7 @@ async def handle_ws(
                 break
 
             if "text" in msg:
-                await _handle_json(msg["text"], broadcaster)
+                await _handle_json(msg["text"], broadcaster, db_factory, processor_url)
                 continue
 
             data = msg.get("bytes", b"")
@@ -117,48 +125,58 @@ async def handle_ws(
                     state.total_video_frames += 1
                     if state.recorder:
                         state.recorder.write_media(frame.payload)
-                        # Extract preview at most once per second, non-blocking
                         now = time.monotonic()
-                        if (now - state._last_preview_time >= 1.0
+                        # Preview at 5 fps, non-blocking
+                        if (now - state._last_preview_time >= 0.2
                                 and (state._preview_task is None
                                      or state._preview_task.done())):
                             state._last_preview_time = now
                             state._preview_task = asyncio.create_task(
                                 _extract_and_push(state.recorder))
-                elif frame.frame_type == FrameType.VIDEO:
-                    # 向后兼容旧版 rk_collector
-                    state.total_video_frames += 1
-                elif frame.frame_type == FrameType.AUDIO:
-                    # 向后兼容旧版 rk_collector
-                    state.total_audio_frames += 1
+                        # Audio level at ~1 fps, non-blocking
+                        if (now - state._last_audio_time >= 1.0
+                                and (state._audio_task is None
+                                     or state._audio_task.done())):
+                            state._last_audio_time = now
+                            state._audio_task = asyncio.create_task(
+                                _extract_audio_level(state.recorder))
 
     except WebSocketDisconnect:
         pass
     finally:
-        if state.recorder:
-            result = state.recorder.close()
-            if state.session_id:
-                _update_session_on_close(db_factory, state.session_id, result)
-                await broadcaster.publish("session_end", {
-                    "session_id": state.session_id,
-                    "media_chunks": result.get("media_chunks", 0),
-                })
-                # 录制结束后自动触发 processor 分析
-                try:
-                    async with httpx.AsyncClient(timeout=5.0) as client:
-                        await client.post(
-                            f"{processor_url}/jobs/analyze",
-                            json={"session_id": state.session_id})
-                    logger.info("Triggered processor analyze for %s", state.session_id)
-                except Exception as e:
-                    logger.warning("Failed to trigger processor: %s", e)
-            state.recorder = None
+        await _finalize_recording(db_factory, broadcaster, processor_url)
 
-        state.connected = False
-        state.capturing = False
-        state._ws = None
-        await broadcaster.publish("disconnected", {"address": state.client_address})
-        logger.info("Device disconnected")
+        # Only reset state if this WS is still the active one (guard against
+        # race where a new connection is accepted before this finally block runs)
+        if state._ws is websocket:
+            state.connected = False
+            state.capturing = False
+            state._ws = None
+            await broadcaster.publish("disconnected", {"address": state.client_address})
+            logger.info("Device disconnected")
+
+
+async def _finalize_recording(db_factory, broadcaster, processor_url: str) -> None:
+    """Close recorder, remux .ts → .mp4, update DB, notify. Idempotent."""
+    import httpx
+    if not state.recorder:
+        return
+    result = state.recorder.close()
+    state.recorder = None
+    if state.session_id:
+        _update_session_on_close(db_factory, state.session_id, result)
+        await broadcaster.publish("session_end", {
+            "session_id": state.session_id,
+            "media_chunks": result.get("media_chunks", 0),
+        })
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                await client.post(
+                    f"{processor_url}/jobs/analyze",
+                    json={"session_id": state.session_id})
+            logger.info("Triggered processor analyze for %s", state.session_id)
+        except Exception as e:
+            logger.warning("Failed to trigger processor: %s", e)
 
 
 def _update_session_on_close(db_factory, session_id: str, result: dict):
@@ -167,15 +185,14 @@ def _update_session_on_close(db_factory, session_id: str, result: dict):
         sess = db_sess.get(RecordingSession, session_id)
         if sess:
             sess.end_time = datetime.now(timezone.utc).isoformat()
-            sess.video_frames = result.get("media_chunks", result.get("video_frames", 0))
-            sess.audio_frames = result.get("audio_frames", 0)
+            sess.video_frames = result.get("media_chunks", 0)
             sess.file_mp4     = result.get("file_mp4")
             sess.file_wav     = result.get("file_wav")
             sess.process_status = "pending"
             db_sess.commit()
 
 
-async def _handle_json(text: str, broadcaster):
+async def _handle_json(text: str, broadcaster, db_factory, processor_url: str):
     try:
         msg = json.loads(text)
     except json.JSONDecodeError:
@@ -193,6 +210,8 @@ async def _handle_json(text: str, broadcaster):
     elif cmd == "camera_closed":
         state.camera_open = False
         state.capturing = False
+        # Trigger remux immediately — don't wait for WS disconnect
+        await _finalize_recording(db_factory, broadcaster, processor_url)
     await broadcaster.publish("device_status", {
         "capturing": state.capturing, "cmd": cmd})
 

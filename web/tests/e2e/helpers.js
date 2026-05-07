@@ -34,7 +34,7 @@ export function mockDeviceConnected(page, overrides = {}) {
           id: 'rk3568-1', name: 'RK3568 #1', type: 'rk3568',
           connected: true, address: '192.168.1.222',
           capturing: true, session_id: '20260502_120000',
-          video_frames: 100, audio_frames: 0,
+          video_frames: 100,
           audio_level_db: -60.0, camera_open: true,
           ...overrides,
         }],

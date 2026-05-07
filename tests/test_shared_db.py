@@ -19,7 +19,7 @@ def test_create_session():
     factory, _ = make_factory()
     with factory() as s:
         s.add(RecordingSession(session_id="s1", start_time="2026-05-01T00:00:00Z",
-                               video_frames=100, audio_frames=400,
+                               video_frames=100,
                                process_status="pending"))
         s.commit()
         sess = s.get(RecordingSession, "s1")

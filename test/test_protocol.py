@@ -44,25 +44,15 @@ class TestCRC16(unittest.TestCase):
 class TestEncodeDecodeRoundtrip(unittest.TestCase):
     """Test encode -> decode roundtrip for each frame type."""
 
-    def test_video_frame(self):
-        payload = bytes([0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x1F])
-        frame = encode_frame(FrameType.VIDEO, seq_num=1, timestamp=1700000000, payload=payload)
+    def test_media_frame(self):
+        payload = bytes(range(64))  # 64 bytes of fake MPEG-TS
+        frame = encode_frame(FrameType.MEDIA, seq_num=1, timestamp=1700000000, payload=payload)
         decoded = decode_frame(frame)
-        self.assertEqual(decoded.frame_type, FrameType.VIDEO)
+        self.assertEqual(decoded.frame_type, FrameType.MEDIA)
         self.assertEqual(decoded.version, VERSION)
         self.assertEqual(decoded.seq_num, 1)
         self.assertEqual(decoded.timestamp, 1700000000)
         self.assertEqual(decoded.length, len(payload))
-        self.assertEqual(decoded.payload, payload)
-
-    def test_audio_frame(self):
-        payload = b"\x00" * 1024  # 1024 bytes of PCM
-        frame = encode_frame(FrameType.AUDIO, seq_num=42, timestamp=1700001000, payload=payload)
-        decoded = decode_frame(frame)
-        self.assertEqual(decoded.frame_type, FrameType.AUDIO)
-        self.assertEqual(decoded.seq_num, 42)
-        self.assertEqual(decoded.timestamp, 1700001000)
-        self.assertEqual(decoded.length, 1024)
         self.assertEqual(decoded.payload, payload)
 
     def test_control_frame(self):
@@ -88,21 +78,21 @@ class TestDecodeErrors(unittest.TestCase):
             decode_frame(b"short")
 
     def test_bad_magic(self):
-        frame = encode_frame(FrameType.VIDEO, 0, 0, b"data")
+        frame = encode_frame(FrameType.MEDIA, 0, 0, b"data")
         bad = bytearray(frame)
         bad[0] = 0x00
         with self.assertRaises(ValueError):
             decode_frame(bytes(bad))
 
     def test_bad_version(self):
-        frame = encode_frame(FrameType.VIDEO, 0, 0, b"data")
+        frame = encode_frame(FrameType.MEDIA, 0, 0, b"data")
         bad = bytearray(frame)
         bad[5] = 0x99  # corrupt version byte
         with self.assertRaises(ValueError):
             decode_frame(bytes(bad))
 
     def test_corrupted_crc(self):
-        frame = encode_frame(FrameType.VIDEO, 0, 0, b"data")
+        frame = encode_frame(FrameType.MEDIA, 0, 0, b"data")
         bad = bytearray(frame)
         # Corrupt a payload byte (CRC won't match)
         bad[HEADER_SIZE] ^= 0xFF
@@ -110,7 +100,7 @@ class TestDecodeErrors(unittest.TestCase):
             decode_frame(bytes(bad))
 
     def test_payload_too_short(self):
-        frame = encode_frame(FrameType.VIDEO, 0, 0, b"data")
+        frame = encode_frame(FrameType.MEDIA, 0, 0, b"data")
         # Truncate payload so it's shorter than claimed length
         with self.assertRaises(ValueError):
             decode_frame(frame[:HEADER_SIZE + 2])
@@ -120,17 +110,17 @@ class TestVerifyCRC(unittest.TestCase):
     """Test CRC verification."""
 
     def test_valid_frame(self):
-        frame = encode_frame(FrameType.VIDEO, 10, 12345, b"test data")
+        frame = encode_frame(FrameType.MEDIA, 10, 12345, b"test data")
         self.assertTrue(verify_crc(frame))
 
     def test_corrupted_header(self):
-        frame = encode_frame(FrameType.VIDEO, 10, 12345, b"test data")
+        frame = encode_frame(FrameType.MEDIA, 10, 12345, b"test data")
         bad = bytearray(frame)
         bad[6] ^= 0xFF  # corrupt seq_num byte
         self.assertFalse(verify_crc(bytes(bad)))
 
     def test_corrupted_payload(self):
-        frame = encode_frame(FrameType.VIDEO, 10, 12345, b"test data")
+        frame = encode_frame(FrameType.MEDIA, 10, 12345, b"test data")
         bad = bytearray(frame)
         bad[HEADER_SIZE + 1] ^= 0xFF
         self.assertFalse(verify_crc(bytes(bad)))

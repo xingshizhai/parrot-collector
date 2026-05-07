@@ -81,7 +81,6 @@ def get_status():
         "capturing":      state.capturing,
         "camera_open":    state.camera_open,
         "video_frames":   state.total_video_frames,
-        "audio_frames":   state.total_audio_frames,
         "audio_level_db": round(state.audio_level_db, 1),
     }
 
@@ -197,7 +196,6 @@ def _session_dict(r: RecordingSession) -> dict:
         "end_time":       r.end_time,
         "duration_ms":    r.duration_ms,
         "video_frames":   r.video_frames,
-        "audio_frames":   r.audio_frames,
         "resolution":     r.resolution,
         "audio_format":   r.audio_format,
         "file_mp4":       r.file_mp4,

@@ -20,7 +20,6 @@ async def list_devices():
             "video_frames": status.get("video_frames"),
             "audio_level_db": status.get("audio_level_db"),
             "camera_open":  status.get("camera_open"),
-            "audio_frames": status.get("audio_frames"),
         })
     return {"devices": devices}
 

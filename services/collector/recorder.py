@@ -67,6 +67,27 @@ class SessionRecorder:
         except Exception:
             return None
 
+    def extract_audio_level(self) -> Optional[float]:
+        """Compute mean audio level (dBFS) from recent TS buffer via volumedetect."""
+        if not self._preview_buf:
+            return None
+        ts_data = b"".join(self._preview_buf)
+        try:
+            result = subprocess.run(
+                [FFMPEG_BIN, "-hide_banner",
+                 "-f", "mpegts", "-i", "pipe:0",
+                 "-vn", "-af", "volumedetect",
+                 "-f", "null", "-"],
+                input=ts_data, capture_output=True, timeout=3,
+            )
+            for line in result.stderr.decode(errors="replace").splitlines():
+                if "mean_volume:" in line:
+                    val = line.split("mean_volume:")[-1].strip()
+                    return float(val.split()[0])
+        except Exception:
+            pass
+        return None
+
     def close(self) -> dict:
         """关闭 .ts 文件，remux 为 .mp4，删除临时文件。"""
         if self.ts_file and not self.ts_file.closed:
@@ -77,8 +98,10 @@ class SessionRecorder:
             try:
                 result = subprocess.run(
                     [FFMPEG_BIN, "-y",
+                     "-fflags", "+discardcorrupt",
                      "-i", str(self.ts_path),
                      "-c", "copy",
+                     "-avoid_negative_ts", "make_zero",
                      "-movflags", "+faststart",
                      str(self.video_path)],
                     capture_output=True,

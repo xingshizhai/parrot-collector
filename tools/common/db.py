@@ -35,9 +35,7 @@ class Session:
     end_time: Optional[str]
     duration_ms: Optional[int]
     video_frames: int
-    audio_frames: int
     video_dropped_frames: int
-    audio_dropped_frames: int
     resolution: str
     audio_format: str
 
@@ -73,9 +71,7 @@ class ParrotDB:
                 end_time TEXT,
                 duration_ms INTEGER,
                 video_frames INTEGER DEFAULT 0,
-                audio_frames INTEGER DEFAULT 0,
                 video_dropped_frames INTEGER DEFAULT 0,
-                audio_dropped_frames INTEGER DEFAULT 0,
                 resolution TEXT,
                 audio_format TEXT
             );

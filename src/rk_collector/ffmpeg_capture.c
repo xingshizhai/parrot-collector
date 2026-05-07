@@ -64,7 +64,10 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
         }
 
         char cmd[1024];
-        int gop = cfg->video_fps * 2;
+        /* GOP fixed at 20 frames: at 10 fps → 2 s keyframe interval,
+         * at 25 fps → 0.8 s.  Using a frame-count that is small enough
+         * for any realistic camera fps keeps playback artifact-free. */
+        int gop = 20;
 
         /* Use arecord | ffmpeg via shell pipe to work around FFmpeg builds
          * without ALSA support (e.g. Rockchip custom FFmpeg).

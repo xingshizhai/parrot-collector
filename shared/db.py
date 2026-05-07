@@ -35,9 +35,7 @@ class RecordingSession(Base):
     end_time       = Column(String)   # ISO8601 格式字符串
     duration_ms    = Column(Integer)
     video_frames   = Column(Integer, default=0)
-    audio_frames   = Column(Integer, default=0)
     video_dropped_frames = Column(Integer, default=0)
-    audio_dropped_frames = Column(Integer, default=0)
     resolution     = Column(String)
     audio_format   = Column(String)
     file_mp4       = Column(String)

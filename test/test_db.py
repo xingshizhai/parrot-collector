@@ -32,7 +32,6 @@ class TestParrotDB(unittest.TestCase):
         self.assertEqual(session.resolution, "1920x1080")
         self.assertEqual(session.audio_format, "opus")
         self.assertEqual(session.video_frames, 0)
-        self.assertEqual(session.audio_frames, 0)
         self.assertIsNotNone(session.id)
 
     def test_get_session(self):
@@ -58,14 +57,12 @@ class TestParrotDB(unittest.TestCase):
             end_time="2026-04-30T13:00:00Z",
             duration_ms=3600000,
             video_frames=1000,
-            audio_frames=500,
         )
         self.assertTrue(result)
         session = self.db.get_session("sess-003")
         self.assertEqual(session.end_time, "2026-04-30T13:00:00Z")
         self.assertEqual(session.duration_ms, 3600000)
         self.assertEqual(session.video_frames, 1000)
-        self.assertEqual(session.audio_frames, 500)
 
     def test_update_session_no_kwargs(self):
         result = self.db.update_session("sess-003")
