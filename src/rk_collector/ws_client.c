@@ -235,9 +235,7 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
         break;
 
     case LWS_CALLBACK_CLOSED:
-#ifdef LWS_CALLBACK_CLIENT_CLOSED
     case LWS_CALLBACK_CLIENT_CLOSED:
-#endif
         fprintf(stderr, "ws: connection closed\n");
         g_connected = 0;
         g_wsi = NULL;
@@ -443,7 +441,7 @@ void *ws_send_thread(void *arg)
         strcpy(path, "/");
     }
 
-    /* LWS context */
+    /* Build context creation info once; reused for each reconnect cycle. */
     struct lws_context_creation_info info;
     memset(&info, 0, sizeof(info));
     info.port        = CONTEXT_PORT_NO_LISTEN;
@@ -451,29 +449,39 @@ void *ws_send_thread(void *arg)
     info.gid         = -1;
     info.uid         = -1;
     info.options     = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
-
-    struct lws_context *context = lws_create_context(&info);
-    if (!context) {
-        fprintf(stderr, "ws: failed to create lws context\n");
-        return NULL;
-    }
+    /* TCP keepalive: detect dead connections within ~11 s even when WiFi
+     * drops the FIN packet. */
+    info.ka_time     = 5;
+    info.ka_probes   = 3;
+    info.ka_interval = 2;
 
     uint32_t last_heartbeat = 0;
 
     while (g_running) {
 
-        /* ---- (re)connect ----------------------------------------- */
-        if (!g_connected) {
+        /* Create a fresh lws context each connection attempt.
+         * lws 3.x cannot reuse a context after a connection closes:
+         * lws_client_connect_via_info returns NULL on every subsequent
+         * call with the same context. */
+        struct lws_context *context = lws_create_context(&info);
+        if (!context) {
+            fprintf(stderr, "ws: failed to create lws context, retrying\n");
+            sleep(2);
+            continue;
+        }
+
+        /* ---- connect -------------------------------------------- */
+        {
             struct lws_client_connect_info ccinfo;
             memset(&ccinfo, 0, sizeof(ccinfo));
             ccinfo.context  = context;
             ccinfo.address  = host;
             ccinfo.port     = port;
             ccinfo.path     = path;
-            ccinfo.host     = host;          /* Host: header */
+            ccinfo.host     = host;
             ccinfo.origin   = host;
             ccinfo.protocol = protocols[0].name;
-            ccinfo.ssl_connection = 0;       /* ws:// (non-SSL) */
+            ccinfo.ssl_connection = 0;
 
             fprintf(stderr, "ws: connecting to %s:%d%s ...\n", host, port, path);
 
@@ -481,7 +489,8 @@ void *ws_send_thread(void *arg)
             if (!wsi) {
                 fprintf(stderr, "ws: connect failed, retrying in %dms\n",
                         WS_RECONNECT_INTERVAL_MS);
-                lws_service(context, WS_RECONNECT_INTERVAL_MS);
+                lws_context_destroy(context);
+                usleep(WS_RECONNECT_INTERVAL_MS * 1000UL);
                 continue;
             }
 
@@ -492,38 +501,42 @@ void *ws_send_thread(void *arg)
 
             if (!g_connected) {
                 fprintf(stderr, "ws: connect timed out, retrying\n");
+                lws_context_destroy(context);
                 continue;
             }
-
-            /* start_session will be sent from LWS_CALLBACK_CLIENT_WRITEABLE */
-            continue;
         }
 
         /* ---- connected: service LWS + dequeue + heartbeat -------- */
-        lws_service(context, 10);   /* 10 ms non-blocking poll */
+        while (g_running && g_connected) {
+            lws_service(context, 10);
 
-        if (!g_wsi || !g_connected) continue;
+            if (!g_wsi || !g_connected)
+                break;
 
-        /* Schedule heartbeat via flag (written from WRITEABLE callback) */
-        uint32_t now = uptime_ms();
-        if (now - last_heartbeat >= WS_HEARTBEAT_INTERVAL_MS) {
-            int n = snprintf(g_heartbeat_buf, sizeof(g_heartbeat_buf),
-                             "{\"cmd\":\"heartbeat\",\"uptime_ms\":%u}", now);
-            if (n > 0) {
-                g_heartbeat_len = (size_t)n;
-                g_send_heartbeat = 1;
+            /* Schedule heartbeat */
+            uint32_t now = uptime_ms();
+            if (now - last_heartbeat >= WS_HEARTBEAT_INTERVAL_MS) {
+                int n = snprintf(g_heartbeat_buf, sizeof(g_heartbeat_buf),
+                                 "{\"cmd\":\"heartbeat\",\"uptime_ms\":%u}", now);
+                if (n > 0) {
+                    g_heartbeat_len = (size_t)n;
+                    g_send_heartbeat = 1;
+                }
+                last_heartbeat = now;
             }
-            last_heartbeat = now;
+
+            /* Request WRITEABLE if there's work to do */
+            if (g_send_start_sess || g_send_heartbeat || g_send_response ||
+                (g_video_queue && g_video_queue->count > 0) ||
+                (g_audio_queue && g_audio_queue->count > 0))
+                lws_callback_on_writable(g_wsi);
         }
 
-        /* Request WRITEABLE if there's work to do */
-        if (g_send_start_sess || g_send_heartbeat || g_send_response ||
-            (g_video_queue && g_video_queue->count > 0) ||
-            (g_audio_queue && g_audio_queue->count > 0))
-            lws_callback_on_writable(g_wsi);
+        /* Connection ended — destroy context before next cycle */
+        lws_context_destroy(context);
+        usleep(WS_RECONNECT_INTERVAL_MS * 1000UL);
     }
 
     fprintf(stderr, "ws: shutting down\n");
-    lws_context_destroy(context);
     return NULL;
 }
