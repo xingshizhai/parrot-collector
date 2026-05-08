@@ -64,12 +64,14 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
         }
 
         char cmd[2048];
-        /* GOP fixed at 20 frames: at 10 fps → 2 s keyframe interval.
+        /* GOP = 5 frames: at 10 fps → 0.5 s keyframe interval.
+         * Smaller GOP lets the preview pipe decode frames sooner
+         * (FFmpeg needs at least one I-frame before it can output JPEG).
          * -r <fps> on the output enforces constant frame rate — FFmpeg
          * duplicates the last frame during camera warm-up so the MPEG-TS
          * timestamps are gapless from t=0, eliminating the "jump to 4th
          * second" playback issue caused by V4L2 startup jitter. */
-        int gop = 20;
+        int gop = 5;
 
         /* Use arecord | ffmpeg via shell pipe to work around FFmpeg builds
          * without ALSA support (e.g. Rockchip custom FFmpeg).

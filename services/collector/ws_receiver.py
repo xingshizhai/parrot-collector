@@ -12,6 +12,7 @@ from typing import Optional
 
 from fastapi import WebSocket, WebSocketDisconnect
 from shared.protocol import decode_frame, verify_crc, FrameType, HEADER_SIZE
+from shared.app_config import config as _cfg
 
 logger = logging.getLogger(__name__)
 
@@ -31,17 +32,19 @@ class CollectorState:
         self._last_preview_time: float = 0.0
         self._audio_task: Optional[asyncio.Task] = None
         self._last_audio_time: float = 0.0
+        self.preview_interval_s: float = _cfg.preview_interval_s
 
 
 state = CollectorState()
 
 
-async def _extract_and_push(recorder) -> None:
-    """Run FFmpeg JPEG extraction in a thread so the WS event loop is never blocked."""
-    from services.collector.main import push_jpeg
+async def _extract_and_push(recorder, broadcaster) -> None:
+    """Extract one JPEG in a thread, publish preview_frame SSE event."""
+    import base64
     jpeg = await asyncio.to_thread(recorder.extract_preview)
     if jpeg:
-        push_jpeg(jpeg)
+        b64 = base64.b64encode(jpeg).decode()
+        await broadcaster.publish("preview_frame", {"data": b64})
 
 
 async def _extract_audio_level(recorder, broadcaster) -> None:
@@ -127,15 +130,15 @@ async def handle_ws(
                     if state.recorder:
                         state.recorder.write_media(frame.payload)
                         now = time.monotonic()
-                        # Preview at 5 fps, non-blocking
-                        if (now - state._last_preview_time >= 0.2
+                        # Preview throttled by configurable interval, non-blocking
+                        if (now - state._last_preview_time >= state.preview_interval_s
                                 and (state._preview_task is None
                                      or state._preview_task.done())):
                             state._last_preview_time = now
                             state._preview_task = asyncio.create_task(
-                                _extract_and_push(state.recorder))
-                        # Audio level at ~4 fps, non-blocking
-                        if (now - state._last_audio_time >= 0.25
+                                _extract_and_push(state.recorder, broadcaster))
+                        # Audio level at ~10 fps, non-blocking
+                        if (now - state._last_audio_time >= 0.1
                                 and (state._audio_task is None
                                      or state._audio_task.done())):
                             state._last_audio_time = now
@@ -145,7 +148,15 @@ async def handle_ws(
     except WebSocketDisconnect:
         pass
     finally:
-        await _finalize_recording(db_factory, broadcaster, processor_url)
+        # Snapshot and clear recorder/session_id BEFORE any await to prevent a
+        # concurrent new connection's start_session from stealing our state
+        # mid-finalize (which would close the new session's recorder prematurely
+        # and leave this session's file un-remuxed).
+        _recorder   = state.recorder
+        _session_id = state.session_id
+        state.recorder = None
+        await _finalize_recording(db_factory, broadcaster, processor_url,
+                                   _recorder, _session_id)
 
         # Only reset state if this WS is still the active one (guard against
         # race where a new connection is accepted before this finally block runs)
@@ -157,40 +168,63 @@ async def handle_ws(
             logger.info("Device disconnected")
 
 
-async def _finalize_recording(db_factory, broadcaster, processor_url: str) -> None:
-    """Close recorder, remux .ts → .mp4, update DB, notify. Idempotent."""
+async def _finalize_recording(db_factory, broadcaster, processor_url: str,
+                               _recorder=None, _session_id=None) -> None:
+    """Close recorder, remux .ts → .mp4, update DB, notify. Idempotent.
+
+    Pass _recorder/_session_id explicitly from handle_ws finally to avoid the
+    race condition where a new connection's start_session overwrites global
+    state.recorder/state.session_id before this function completes.
+    """
     import httpx
-    if not state.recorder:
+    # Use explicit args when provided (race-safe); fall back to global state
+    # for legacy callers (camera_closed JSON path).
+    recorder   = _recorder   if _recorder   is not None else state.recorder
+    session_id = _session_id if _session_id is not None else state.session_id
+    if recorder is None:
         return
-    result = state.recorder.close()
-    state.recorder = None
-    if state.session_id:
-        _update_session_on_close(db_factory, state.session_id, result)
+    # Clear global state only if we took from it (avoid clearing a new session).
+    if _recorder is None:
+        state.recorder = None
+
+    result = await asyncio.to_thread(recorder.close)
+    if session_id:
+        _update_session_on_close(db_factory, session_id, result)
         await broadcaster.publish("session_end", {
-            "session_id": state.session_id,
+            "session_id": session_id,
             "media_chunks": result.get("media_chunks", 0),
         })
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 await client.post(
                     f"{processor_url}/jobs/analyze",
-                    json={"session_id": state.session_id})
-            logger.info("Triggered processor analyze for %s", state.session_id)
+                    json={"session_id": session_id})
+            logger.info("Triggered processor analyze for %s", session_id)
         except Exception as e:
             logger.warning("Failed to trigger processor: %s", e)
 
 
 def _update_session_on_close(db_factory, session_id: str, result: dict):
     from shared.db import RecordingSession
-    with db_factory() as db_sess:
-        sess = db_sess.get(RecordingSession, session_id)
-        if sess:
-            sess.end_time = datetime.now(timezone.utc).isoformat()
-            sess.video_frames = result.get("media_chunks", 0)
-            sess.file_mp4     = result.get("file_mp4")
-            sess.file_wav     = result.get("file_wav")
-            sess.process_status = "pending"
-            db_sess.commit()
+    try:
+        with db_factory() as db_sess:
+            sess = db_sess.get(RecordingSession, session_id)
+            if sess:
+                sess.end_time       = datetime.now(timezone.utc).isoformat()
+                sess.video_frames   = result.get("media_chunks", 0)
+                sess.file_mp4       = result.get("file_mp4")
+                sess.file_wav       = result.get("file_wav")
+                sess.process_status = "pending"
+                if result.get("resolution"):
+                    sess.resolution = result["resolution"]
+                db_sess.commit()
+                logger.info("Session %s closed: %d chunks, mp4=%s, res=%s",
+                            session_id, result.get("media_chunks", 0),
+                            result.get("file_mp4"), result.get("resolution"))
+            else:
+                logger.warning("Session %s not found in DB on close", session_id)
+    except Exception as e:
+        logger.error("Failed to update session %s on close: %s", session_id, e)
 
 
 async def _handle_json(text: str, broadcaster, db_factory, processor_url: str):
@@ -227,6 +261,17 @@ async def _handle_control(payload: bytes, output_dir, db_factory, broadcaster, p
     cmd = msg.get("cmd")
 
     if cmd == "start_session":
+        # If a recorder is already open (e.g. device reconnected without sending
+        # camera_closed), finalize the stale session before starting the new one.
+        if state.recorder:
+            logger.warning("start_session while recorder active — finalizing stale session %s",
+                           state.session_id)
+            stale_recorder   = state.recorder
+            stale_session_id = state.session_id
+            state.recorder   = None
+            await _finalize_recording(db_factory, broadcaster, processor_url,
+                                       stale_recorder, stale_session_id)
+
         config = msg.get("config", {})
         session_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
         state.session_id = session_id

@@ -18,11 +18,12 @@ CONFIG_PATH = _default_config_path()
 
 @dataclasses.dataclass
 class AppConfig:
-    data_dir:      str = "./recordings"
-    collector_url: str = "http://localhost:8100"
-    processor_url: str = "http://localhost:8101"
-    training_url:  str = "http://192.168.1.88:8200"
-    llm_url:       str = "http://192.168.1.88:8201"
+    data_dir:            str   = "./recordings"
+    collector_url:       str   = "http://localhost:8100"
+    processor_url:       str   = "http://localhost:8101"
+    training_url:        str   = "http://192.168.1.88:8200"
+    llm_url:             str   = "http://192.168.1.88:8201"
+    preview_interval_s:  float = 2.0
 
     @property
     def db_path(self) -> str:

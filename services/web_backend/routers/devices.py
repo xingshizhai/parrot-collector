@@ -20,8 +20,9 @@ async def list_devices():
             "capturing":    status.get("capturing"),
             "session_id":   status.get("session_id"),
             "video_frames": status.get("video_frames"),
-            "audio_level_db": status.get("audio_level_db"),
-            "camera_open":  status.get("camera_open"),
+            "audio_level_db":     status.get("audio_level_db"),
+            "camera_open":        status.get("camera_open"),
+            "preview_interval_s": status.get("preview_interval_s", 2.0),
         })
     return {"devices": devices}
 
@@ -29,6 +30,11 @@ async def list_devices():
 @router.post("/{device_id}/control")
 async def control(device_id: str, body: dict):
     return await proxy_post(f"{config.collector_url}/control", body)
+
+
+@router.post("/preview-interval")
+async def set_preview_interval(body: dict):
+    return await proxy_post(f"{config.collector_url}/preview-interval", body)
 
 
 @router.get("/events")

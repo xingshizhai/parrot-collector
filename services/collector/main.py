@@ -7,7 +7,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, Response
+from fastapi import FastAPI, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -75,14 +75,23 @@ async def ws_endpoint_root(websocket: WebSocket):
 @app.get("/status")
 def get_status():
     return {
-        "connected":      state.connected,
-        "client_address": state.client_address,
-        "session_id":     state.session_id,
-        "capturing":      state.capturing,
-        "camera_open":    state.camera_open,
-        "video_frames":   state.total_video_frames,
-        "audio_level_db": round(state.audio_level_db, 1),
+        "connected":          state.connected,
+        "client_address":     state.client_address,
+        "session_id":         state.session_id,
+        "capturing":          state.capturing,
+        "camera_open":        state.camera_open,
+        "video_frames":       state.total_video_frames,
+        "audio_level_db":     round(state.audio_level_db, 1),
+        "preview_interval_s": state.preview_interval_s,
     }
+
+
+@app.post("/preview-interval")
+async def set_preview_interval(body: dict):
+    interval = float(body.get("interval_s", 2.0))
+    interval = max(0.5, min(30.0, interval))
+    state.preview_interval_s = interval
+    return {"ok": True, "interval_s": interval}
 
 
 @app.post("/control")
@@ -115,15 +124,6 @@ def get_session(session_id: str):
     return _session_dict(row)
 
 
-@app.get("/sessions/{session_id}/preview.jpg")
-def preview(session_id: str):
-    if not state.recorder or state.session_id != session_id:
-        return JSONResponse({"error": "No active preview"}, status_code=404)
-    data = state.recorder.extract_preview()
-    if not data:
-        return JSONResponse({"error": "No preview available"}, status_code=404)
-    return Response(content=data, media_type="image/jpeg")
-
 
 @app.delete("/sessions/{session_id}")
 def delete_session(session_id: str):
@@ -147,45 +147,6 @@ async def sse_events():
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
-
-# ── MJPEG 推流 ─────────────────────────────────────────────
-# 轮询方案：每位订阅者自己 sleep 轮询 _latest_frame_id，完全避免队列溢出问题。
-_latest_jpeg: bytes | None = None
-_latest_frame_id: int = 0
-
-
-def push_jpeg(jpeg: bytes) -> None:
-    """更新最新预览帧。订阅者通过轮询 _latest_frame_id 检测到新帧。"""
-    global _latest_jpeg, _latest_frame_id
-    _latest_jpeg = jpeg
-    _latest_frame_id += 1
-
-
-@app.get("/stream.mjpeg")
-async def mjpeg_stream():
-    """multipart/x-mixed-replace MJPEG 流，浏览器用 <img src=...> 直接播放。"""
-    async def generate():
-        last_id = -1
-        while True:
-            fid = _latest_frame_id
-            if fid != last_id and _latest_jpeg is not None:
-                last_id = fid
-                jpeg = _latest_jpeg  # capture before yielding to avoid race
-                part = (
-                    b"--mjpegframe\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    b"Content-Length: " + str(len(jpeg)).encode() + b"\r\n\r\n"
-                    + jpeg + b"\r\n"
-                )
-                yield part
-            else:
-                await asyncio.sleep(0.2)
-
-    return StreamingResponse(
-        generate(),
-        media_type="multipart/x-mixed-replace; boundary=mjpegframe",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
 
 
 def _session_dict(r: RecordingSession) -> dict:

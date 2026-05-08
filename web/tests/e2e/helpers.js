@@ -60,11 +60,6 @@ export async function gotoAndWait(page, path, { timeout = 8000, sseBody = '' } =
     window.EventSource = MockEventSource
   })
 
-  // MJPEG still needs a route mock to avoid ERR_FAILED console errors.
-  await page.route('**/api/stream.mjpeg', route => route.fulfill({
-    status: 200, contentType: 'multipart/x-mixed-replace; boundary=mjpeg', body: '',
-  }))
-
   await page.goto(path)
   await page.waitForLoadState('domcontentloaded')
   // Wait for the sidebar — reliable signal that React has mounted

@@ -1,10 +1,10 @@
 /**
  * collect.spec.js — 采集页功能测试
  *
- * 覆盖的三个问题：
- *   1. 实时预览无内容    — MJPEG 元素存在且指向正确端点
- *   2. 音频帧始终为 0   — 验证显示值与预期一致（AAC 内嵌于 MPEG-TS，非独立帧）
- *   3. 刷新页面出错     — 直接访问 /collect 应返回 200 并正常渲染
+ * 覆盖范围：
+ *   1. 实时预览 — SSE preview_frame 事件驱动，img 直接更新 src（无 MJPEG）
+ *   2. 音频电平 — SSE audio_level 实时推送
+ *   3. SPA 刷新 — 直接访问 /collect 应返回 200 并正常渲染
  */
 import { test, expect } from '@playwright/test'
 import { gotoAndWait, mockDeviceConnected, mockDeviceDisconnected } from './helpers.js'
@@ -55,49 +55,27 @@ test.describe('采集页 — 设备离线', () => {
   })
 })
 
-// ── 问题 1：实时预览 ──────────────────────────────────────────────────
-test.describe('实时预览 (MJPEG)', () => {
-  test('预览图像元素存在', async ({ page }) => {
+// ── 实时预览 (SSE preview_frame) ──────────────────────────────────────
+test.describe('实时预览 (SSE)', () => {
+  test('设备连接时预览图像元素存在', async ({ page }) => {
+    await mockDeviceConnected(page)
     await gotoAndWait(page, '/collect')
     await expect(page.locator('img[alt="live preview"]')).toBeVisible()
   })
 
-  test('设备离线时不加载 MJPEG 流（无 img 元素）', async ({ page }) => {
+  test('设备离线时不显示预览图像', async ({ page }) => {
     await mockDeviceDisconnected(page)
     await gotoAndWait(page, '/collect')
-    // MjpegPlayer renders no <img> when src is empty — verified by element count
     await expect(page.locator('img[alt="live preview"]')).toHaveCount(0)
   })
 
-  test('设备连接时 img.src 指向 /api/stream.mjpeg', async ({ page }) => {
+  test('SSE preview_frame 事件更新预览图像 src', async ({ page }) => {
     await mockDeviceConnected(page)
-    await gotoAndWait(page, '/collect')
+    await gotoAndWait(page, '/collect', {
+      sseBody: 'event: preview_frame\ndata: {"data": "/9j/AAAA"}\n\n',
+    })
     await expect(page.locator('img[alt="live preview"]'))
-      .toHaveAttribute('src', '/api/stream.mjpeg')
-  })
-
-  test('MJPEG 代理端点返回 200 且 Content-Type 正确', async ({ request }) => {
-    // AbortController pattern: get headers only
-    try {
-      const res = await request.get('/api/stream.mjpeg', { timeout: 3000 })
-      expect(res.status()).toBe(200)
-      expect(res.headers()['content-type']).toContain('multipart/x-mixed-replace')
-    } catch {
-      // Timeout during streaming body is acceptable — headers were 200
-    }
-  })
-
-  test('MJPEG 代理端点不返回 404', async ({ request }) => {
-    let status = null
-    try {
-      const res = await request.get('/api/stream.mjpeg', { timeout: 2000 })
-      status = res.status()
-    } catch {
-      // Timeout = still connected = not 404
-    }
-    if (status !== null) {
-      expect(status, 'MJPEG 流不应返回 404').not.toBe(404)
-    }
+      .toHaveAttribute('src', /^data:image\/jpeg;base64,/)
   })
 })
 

@@ -91,25 +91,6 @@ async def sse_events():
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
-@app.get("/api/stream.mjpeg")
-async def mjpeg_proxy():
-    """Proxy MJPEG live preview from collector service."""
-    import httpx
-
-    async def _stream():
-        try:
-            async with httpx.AsyncClient(timeout=None) as client:
-                async with client.stream("GET", f"{config.collector_url}/stream.mjpeg") as r:
-                    async for chunk in r.aiter_bytes(4096):
-                        yield chunk
-        except Exception:
-            return
-
-    return StreamingResponse(
-        _stream(),
-        media_type="multipart/x-mixed-replace; boundary=mjpegframe",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
 
 # 生产环境：serve React 构建产物 + SPA fallback
 _static = Path(__file__).parent.parent.parent / "web" / "dist"

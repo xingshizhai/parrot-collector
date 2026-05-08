@@ -1,15 +1,18 @@
 import { useState, useEffect, useRef } from 'react'
-import { Row, Col, Card, Button, Space, message } from 'antd'
+import { Row, Col, Card, Button, Space, Select, message } from 'antd'
 import { PlayCircleOutlined, StopOutlined } from '@ant-design/icons'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import MjpegPlayer from '../components/MjpegPlayer'
 import AudioMeter  from '../components/AudioMeter'
 import api from '../api/client'
 
 export default function Collect() {
   const qc = useQueryClient()
   const [audioLevel, setAudioLevel] = useState(-60)
-  const esRef = useRef(null)
+  const [hasPreview, setHasPreview] = useState(false)
+  const [previewInterval, setPreviewInterval] = useState(2.0)
+  const intervalSynced = useRef(false)
+  const esRef  = useRef(null)
+  const imgRef = useRef(null)
 
   useEffect(() => {
     const es = new EventSource('/api/devices/events')
@@ -17,7 +20,19 @@ export default function Collect() {
     es.addEventListener('audio_level', (e) => {
       try { setAudioLevel(JSON.parse(e.data).level) } catch {}
     })
-    return () => es.close()
+    es.addEventListener('preview_frame', (e) => {
+      try {
+        const { data } = JSON.parse(e.data)
+        if (imgRef.current) {
+          imgRef.current.src = `data:image/jpeg;base64,${data}`
+          setHasPreview(true)
+        }
+      } catch {}
+    })
+    return () => {
+      es.close()
+      setHasPreview(false)
+    }
   }, [])
 
   const { data: status } = useQuery({
@@ -35,6 +50,15 @@ export default function Collect() {
     }
   }
 
+  const handlePreviewInterval = async (val) => {
+    setPreviewInterval(val)
+    try {
+      await api.post('/devices/preview-interval', { interval_s: val })
+    } catch (e) {
+      message.error(`设置预览间隔失败: ${e?.error ?? e?.message ?? '未知错误'}`)
+    }
+  }
+
   const handleStart = () => cmd('start_capture')
   const handleStop  = async () => {
     await cmd('stop_capture')
@@ -44,6 +68,14 @@ export default function Collect() {
   const connected   = status?.connected   ?? false
   const capturing   = status?.capturing   ?? false
   const cameraOpen  = status?.camera_open ?? false
+
+  // Sync interval from server on first successful status fetch
+  useEffect(() => {
+    if (!intervalSynced.current && status?.preview_interval_s != null) {
+      setPreviewInterval(status.preview_interval_s)
+      intervalSynced.current = true
+    }
+  }, [status])
 
   const statusColor = capturing ? '#3fb950' : cameraOpen ? '#ffa657' : '#8b949e'
   const statusText  = capturing ? '采集中' : cameraOpen ? '摄像头已打开' : '已停止'
@@ -80,10 +112,33 @@ export default function Collect() {
                     )}
                   </div>
                 }>
-            <MjpegPlayer
-              src={connected ? '/api/stream.mjpeg' : ''}
-              style={{ minHeight: 300 }}
-            />
+            {/* Preview: img element exists only when device is connected */}
+            <div style={{ position: 'relative', background: '#0d1117',
+                          minHeight: 300, display: 'flex',
+                          alignItems: 'center', justifyContent: 'center' }}>
+              {connected ? (
+                <>
+                  <img
+                    ref={imgRef}
+                    alt="live preview"
+                    style={{ width: '100%', minHeight: 300,
+                             objectFit: 'contain', display: 'block' }}
+                  />
+                  {!hasPreview && (
+                    <div style={{
+                      position: 'absolute', inset: 0,
+                      display: 'flex', alignItems: 'center',
+                      justifyContent: 'center',
+                      background: '#0d1117', color: '#484f58', fontSize: 13,
+                    }}>
+                      等待预览帧…
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span style={{ color: '#484f58', fontSize: 13 }}>设备未连接</span>
+              )}
+            </div>
             <AudioMeter level={audioLevel} />
             {status?.resolution && (
               <div style={{ padding: '4px 10px 8px',
@@ -120,6 +175,25 @@ export default function Collect() {
                 <div style={{ textAlign: 'center', fontSize: 12,
                               color: statusColor }}>
                   ● {statusText}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center',
+                              gap: 8, marginTop: 4 }}>
+                  <span style={{ fontSize: 12, color: '#8b949e', flexShrink: 0 }}>
+                    预览间隔
+                  </span>
+                  <Select
+                    size="small"
+                    style={{ flex: 1 }}
+                    value={previewInterval}
+                    onChange={handlePreviewInterval}
+                    options={[
+                      { value: 0.5,  label: '0.5 秒 (~2 fps)' },
+                      { value: 1.0,  label: '1 秒' },
+                      { value: 2.0,  label: '2 秒（默认）' },
+                      { value: 5.0,  label: '5 秒' },
+                      { value: 10.0, label: '10 秒' },
+                    ]}
+                  />
                 </div>
               </Space>
             </Card>

@@ -4,12 +4,9 @@ After=network.target
 
 [Service]
 Type=simple
-User=aladdin
-WorkingDirectory=/data/Work/parrot-collector
-Environment=DB_PATH=/data/Work/parrot-collector/recordings/parrot.db
-Environment=OUTPUT_DIR=/data/Work/parrot-collector/recordings
-Environment=PROCESSOR_URL=http://localhost:8101
-ExecStart=/usr/bin/python3 -m uvicorn services.collector.main:app --host 0.0.0.0 --port 8100
+User=ether
+WorkingDirectory=/home/ether/Work/parrot-collector
+ExecStart=/usr/bin/python3 -m uvicorn services.collector.main:app --host 0.0.0.0 --port 8100 --log-level warning
 Restart=on-failure
 RestartSec=5
 
