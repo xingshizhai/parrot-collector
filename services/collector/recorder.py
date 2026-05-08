@@ -42,38 +42,68 @@ class SessionRecorder:
         self._audio_buf.append(payload)
         self.media_chunks += 1
 
-    def extract_preview(self) -> Optional[bytes]:
-        """Extract one JPEG from the live .ts file using -sseof seek.
+    # Bytes of the .ts stream header to always include so the H.264 decoder has
+    # SPS/PPS context.  Rockchip h264_rkmpp emits SPS/PPS only once at stream
+    # start; any mid-stream slice fed without them fails with
+    # 'non-existing PPS 0 referenced'.  32 KB covers PAT/PMT + first I-frame.
+    _PREVIEW_HEADER = 32_768
+    # Recent tail to search for the latest I-frame (~2 s at 2 Mbps).
+    _PREVIEW_TAIL   = 524_288
 
-        Reads from self.ts_path (the live .ts file being written) rather than a
-        ring buffer of recent chunks.  This ensures SPS/PPS from the start of the
-        stream is available to the decoder — the Rockchip h264_rkmpp encoder only
-        emits SPS/PPS once at stream start, so mid-stream chunk buffers always fail
-        with 'non-existing PPS 0 referenced'.  -sseof -2 seeks to 2 s before the
-        current end, giving ~2-3 keyframes to choose from while keeping the seek
-        and decode under 200 ms.
+    def extract_preview(self) -> Optional[bytes]:
+        """Extract the most recent I-frame as JPEG.
+
+        Combines the first _PREVIEW_HEADER bytes (SPS/PPS context) with the
+        last _PREVIEW_TAIL bytes (recent I-frames), piped to FFmpeg.
+
+        Why not a plain '-sseof -2 -i file.ts':
+        1. SPS/PPS: Rockchip h264_rkmpp only emits them at t=0.  After an
+           internal seek FFmpeg's H.264 decoder has no SPS/PPS for the seek
+           target and produces the 'top half OK, rest is one repeated row'
+           error-concealment artifact.
+        2. Partial frame race: the .ts file is actively being appended; FFmpeg
+           reading by filename can read past the last flush() into a
+           half-written I-frame.  We snapshot safe_end = stat().st_size before
+           the subprocess call and read exactly that many bytes (no more).
+
+        -update 1 to a temp file keeps overwriting with each decoded I-frame so
+        the result is the LAST (most recent) I-frame in the combined stream.
         """
-        if self.media_chunks < 5:
+        if self.media_chunks < 10:
             return None
         if not self.ts_path.exists():
             return None
+        tmp = self.ts_path.with_suffix(".preview.jpg")
         try:
+            safe_end = self.ts_path.stat().st_size
+            if safe_end < self._PREVIEW_HEADER:
+                return None
+            with open(self.ts_path, "rb") as f:
+                header = f.read(self._PREVIEW_HEADER)
+                tail_start = max(self._PREVIEW_HEADER, safe_end - self._PREVIEW_TAIL)
+                f.seek(tail_start)
+                tail = f.read(safe_end - tail_start)
+            ts_data = header + tail
             result = subprocess.run(
                 [FFMPEG_BIN, "-y",
-                 "-fflags", "+discardcorrupt",
-                 "-sseof", "-2",
-                 "-i", str(self.ts_path),
+                 "-fflags", "+discardcorrupt+genpts",
+                 "-f", "mpegts", "-i", "pipe:0",
                  "-vf", r"select=eq(pict_type\,I)",
-                 "-vframes", "1", "-fps_mode", "vfr",
-                 "-update", "1",
+                 "-fps_mode", "vfr", "-update", "1",
                  "-f", "image2", "-c:v", "mjpeg", "-q:v", "5",
-                 "pipe:1"],
+                 str(tmp)],
+                input=ts_data,
                 capture_output=True,
-                timeout=4,
+                timeout=5,
             )
-            return result.stdout if result.returncode == 0 and result.stdout else None
+            if result.returncode == 0 and tmp.exists():
+                jpeg = tmp.read_bytes()
+                return jpeg if len(jpeg) > 1_000 else None
         except Exception:
-            return None
+            pass
+        finally:
+            tmp.unlink(missing_ok=True)
+        return None
 
     def extract_audio_level(self, recent_chunks: int = 30) -> Optional[float]:
         """Compute instantaneous audio level (dBFS) via in-process pyav decode.
