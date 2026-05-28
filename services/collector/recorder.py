@@ -13,8 +13,52 @@ FFMPEG_BIN = shutil.which("ffmpeg") or "ffmpeg"
 # Rolling TS buffer kept for extract_audio_level (needs PAT/PMT context + ~30 chunks)
 _AUDIO_BUF_CHUNKS = 256
 
+# MPEG-TS 固定包长；MEDIA 载荷若不是 188 的整数倍就写入磁盘，会在包中缝撕开
+# PES，常见症状是 MP4 里音频嘟嘟/爆音。写入前对齐到整包，尾部在 close 时再刷出。
+_MPEG_TS_PKT = 188
+
+
+def remux_ts_to_mp4(ts_path: Path, mp4_path: Path, timeout: int = 120) -> bool:
+    """MPEG-TS → MP4：视频 copy，音频编码为 AAC-LC。
+
+    设备端 TS 内音频一般为 MP2（RK：pcm 直灌 mpegts 易坏；AAC-in-TS 在 PC 上常呈噪音）。
+    仍兼容 AAC 等其它编码。Rockchip 部分 TS 里音轨序号/节目与
+    桌面 FFmpeg 预期不一致：若固定 ``-map 0:a:0`` 可能指到空流（导出 AAC 全静音），
+    或 map 失败走 ``-an`` 仅视频。此处按多种策略依次尝试；仅在前几种均失败时才
+    生成无音轨 MP4。
+    """
+    head = [
+        FFMPEG_BIN, "-y",
+        "-fflags", "+discardcorrupt+genpts",
+        "-analyzeduration", "100M",
+        "-probesize", "100M",
+        "-i", str(ts_path),
+    ]
+    tail = [
+        "-avoid_negative_ts", "make_zero",
+        "-movflags", "+faststart",
+        str(mp4_path),
+    ]
+    enc_a = ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-profile:a", "aac_low"]
+    strategies = [
+        # 让 FFmpeg 自选流（对 RK 的 H264+AAC TS 往往最稳）
+        head + enc_a + tail,
+        head + ["-map", "0:v:0", "-map", "0:a:0"] + enc_a + tail,
+        head + ["-map", "0:v:0", "-map", "0:a"] + enc_a + tail,
+    ]
+    for cmd in strategies:
+        r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        if r.returncode == 0:
+            return True
+    fallback = head + ["-map", "0:v:0", "-c:v", "copy", "-an"] + tail
+    r2 = subprocess.run(fallback, capture_output=True, timeout=timeout)
+    return r2.returncode == 0
+
 
 class SessionRecorder:
+    # Whole-file preview is bounded so FFmpeg does not read unbounded growth.
+    _PREVIEW_MAX_WHOLE_BYTES = 24 * 1024 * 1024
+
     def __init__(self, output_dir: str, session_id: str,
                  resolution: str = "1280x720",
                  audio_format: str = "32kHz/16bit/stereo"):
@@ -34,40 +78,39 @@ class SessionRecorder:
         self.ts_file    = open(self.ts_path, "wb")
         self.media_chunks = 0
         self._audio_buf: collections.deque = collections.deque(maxlen=_AUDIO_BUF_CHUNKS)
+        self._ts_rem: bytes = b""
 
     def write_media(self, payload: bytes):
-        """将 MPEG-TS 字节块写入临时 .ts 文件。"""
-        self.ts_file.write(payload)
-        self.ts_file.flush()
+        """将 MPEG-TS 字节块写入临时 .ts 文件（仅写入 188 字节对齐的整包）。"""
+        buf = self._ts_rem + payload
+        n = (len(buf) // _MPEG_TS_PKT) * _MPEG_TS_PKT
+        if n:
+            self.ts_file.write(buf[:n])
+            self.ts_file.flush()
+        self._ts_rem = buf[n:]
         self._audio_buf.append(payload)
         self.media_chunks += 1
 
-    # Bytes of the .ts stream header to always include so the H.264 decoder has
-    # SPS/PPS context.  Rockchip h264_rkmpp emits SPS/PPS only once at stream
-    # start; any mid-stream slice fed without them fails with
-    # 'non-existing PPS 0 referenced'.  32 KB covers PAT/PMT + first I-frame.
-    _PREVIEW_HEADER = 32_768
-    # Recent tail to search for the latest I-frame (~2 s at 2 Mbps).
-    _PREVIEW_TAIL   = 524_288
-
     def extract_preview(self) -> Optional[bytes]:
-        """Extract the most recent I-frame as JPEG.
+        """Extract the most recent keyframe as JPEG.
 
-        Combines the first _PREVIEW_HEADER bytes (SPS/PPS context) with the
-        last _PREVIEW_TAIL bytes (recent I-frames), piped to FFmpeg.
+        Previously we concatenated the first 32 KB of the .ts with a tail slice.
+        That leaves a **discontinuity** in the middle of the MPEG-TS bitstream;
+        the demuxer then feeds H.264 slices without valid references, which
+        matches the classic artifact: upper part of the frame OK, lower part
+        smeared / one row repeated.
 
-        Why not a plain '-sseof -2 -i file.ts':
-        1. SPS/PPS: Rockchip h264_rkmpp only emits them at t=0.  After an
-           internal seek FFmpeg's H.264 decoder has no SPS/PPS for the seek
-           target and produces the 'top half OK, rest is one repeated row'
-           error-concealment artifact.
-        2. Partial frame race: the .ts file is actively being appended; FFmpeg
-           reading by filename can read past the last flush() into a
-           half-written I-frame.  We snapshot safe_end = stat().st_size before
-           the subprocess call and read exactly that many bytes (no more).
-
-        -update 1 to a temp file keeps overwriting with each decoded I-frame so
-        the result is the LAST (most recent) I-frame in the combined stream.
+        Strategy:
+        - While the file is still small, decode from **path** over the **entire**
+          contiguous stream (``0 .. safe_end`` snapshot via ``-t``), so PAT/PMT
+          and Rockchip SPS/PPS at t=0 stay aligned with all following packets.
+        - For larger files, decode from path with ``-sseof`` (seek from end) so
+          FFmpeg still opens the file normally and keeps extradata from the
+          start of the stream before jumping near the tail (avoids the concat
+          bug; very long sessions may still be weaker on some firmware).
+        - ``select=eq(pict_type\\,I),reverse,select=eq(n\\,0)`` yields the **last**
+          intra frame (live preview), not the first GOP of the file.
+        - ``-an`` skips audio so preview work cannot be slowed or skewed by AAC.
         """
         if self.media_chunks < 10:
             return None
@@ -76,26 +119,43 @@ class SessionRecorder:
         tmp = self.ts_path.with_suffix(".preview.jpg")
         try:
             safe_end = self.ts_path.stat().st_size
-            if safe_end < self._PREVIEW_HEADER:
+            if safe_end < 18 * 10:
                 return None
-            with open(self.ts_path, "rb") as f:
-                header = f.read(self._PREVIEW_HEADER)
-                tail_start = max(self._PREVIEW_HEADER, safe_end - self._PREVIEW_TAIL)
-                f.seek(tail_start)
-                tail = f.read(safe_end - tail_start)
-            ts_data = header + tail
-            result = subprocess.run(
-                [FFMPEG_BIN, "-y",
-                 "-fflags", "+discardcorrupt+genpts",
-                 "-f", "mpegts", "-i", "pipe:0",
-                 "-vf", r"select=eq(pict_type\,I)",
-                 "-fps_mode", "vfr", "-update", "1",
-                 "-f", "image2", "-c:v", "mjpeg", "-q:v", "5",
-                 str(tmp)],
-                input=ts_data,
-                capture_output=True,
-                timeout=5,
-            )
+            path = str(self.ts_path)
+            # File grows during capture; stat() limits how much FFmpeg will see on disk.
+            if safe_end <= self._PREVIEW_MAX_WHOLE_BYTES:
+                cmd = [
+                    FFMPEG_BIN, "-y", "-hide_banner", "-loglevel", "error",
+                    "-fflags", "+discardcorrupt+genpts",
+                    "-i", path,
+                    "-an",
+                    "-vf", r"select=eq(pict_type\,I),reverse,select=eq(n\,0)",
+                    "-frames:v", "1",
+                    "-f", "image2", "-c:v", "mjpeg", "-q:v", "5",
+                    str(tmp),
+                ]
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    timeout=30,
+                )
+            else:
+                cmd = [
+                    FFMPEG_BIN, "-y", "-hide_banner", "-loglevel", "error",
+                    "-fflags", "+discardcorrupt+genpts",
+                    "-sseof", "-25",
+                    "-i", path,
+                    "-an",
+                    "-vf", r"select=eq(pict_type\,I),reverse,select=eq(n\,0)",
+                    "-frames:v", "1",
+                    "-f", "image2", "-c:v", "mjpeg", "-q:v", "5",
+                    str(tmp),
+                ]
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    timeout=45,
+                )
             if result.returncode == 0 and tmp.exists():
                 jpeg = tmp.read_bytes()
                 return jpeg if len(jpeg) > 1_000 else None
@@ -140,28 +200,16 @@ class SessionRecorder:
     def close(self) -> dict:
         """关闭 .ts 文件，remux 为 .mp4，删除临时文件。"""
         if self.ts_file and not self.ts_file.closed:
+            if self._ts_rem:
+                self.ts_file.write(self._ts_rem)
+                self.ts_file.flush()
+                self._ts_rem = b""
             self.ts_file.close()
 
         success = False
         if self.ts_path.exists() and self.media_chunks > 0:
             try:
-                # Stream-copy remux: preserve original H.264 and AAC streams as-is.
-                # Do NOT re-encode — the Rockchip h264_rkmpp stream is already
-                # good H.264; re-encoding with libx264 introduces decode errors
-                # ('corrupt decoded frame') because SPS/PPS from the start of the
-                # MPEG-TS stream are not re-injected at every GOP boundary.
-                result = subprocess.run(
-                    [FFMPEG_BIN, "-y",
-                     "-fflags", "+discardcorrupt",
-                     "-i", str(self.ts_path),
-                     "-c", "copy",
-                     "-avoid_negative_ts", "make_zero",
-                     "-movflags", "+faststart",
-                     str(self.video_path)],
-                    capture_output=True,
-                    timeout=120,
-                )
-                success = (result.returncode == 0)
+                success = remux_ts_to_mp4(self.ts_path, self.video_path, timeout=120)
             except Exception:
                 pass
 

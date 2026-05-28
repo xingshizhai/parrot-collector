@@ -1,6 +1,6 @@
 /* ffmpeg_capture.c
  * Fork FFmpeg to capture V4L2 + ALSA → MPEG-TS on stdout,
- * then read 4096-byte chunks and enqueue as PARROT MEDIA frames.
+ * then read MPEG-TS-aligned chunks (188 * 32 bytes) and enqueue as PARROT MEDIA frames.
  */
 
 #include <stdio.h>
@@ -63,7 +63,7 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
             close(devnull);
         }
 
-        char cmd[2048];
+        char cmd[4096];
         /* GOP = 5 frames: at 10 fps → 0.5 s keyframe interval.
          * Smaller GOP lets the preview pipe decode frames sooner
          * (FFmpeg needs at least one I-frame before it can output JPEG).
@@ -72,26 +72,71 @@ static int fork_ffmpeg(const collector_config_t *cfg, pid_t *out_pid) {
          * timestamps are gapless from t=0, eliminating the "jump to 4th
          * second" playback issue caused by V4L2 startup jitter. */
         int gop = 5;
+        int br_k = cfg->video_bitrate / 1000;
 
-        /* Use arecord | ffmpeg via shell pipe to work around FFmpeg builds
-         * without ALSA support (e.g. Rockchip custom FFmpeg).
-         * h264_rkmpp is tried first (Rockchip MPP hardware encoder);
-         * falls back to h264_v4l2m2m for other platforms. */
+        /* Audio in MPEG-TS: MP2 (192 kbps).  pcm_s16le in mpegts muxes broken on
+         * this board's FFmpeg (bin_data / silent); AAC-in-TS decodes as white
+         * noise on many PC players after remux.  MP2 is a standard DVB TS audio
+         * codec and remuxes cleanly; PC remux_ts_to_mp4 decodes MP2 → AAC-LC MP4.
+         * Prefer FFmpeg ALSA when available; else arecord|pipe (-t raw only).
+         * Encoder chain: alsa+rkmpp → pipe+rkmpp → alsa+v4l2m2m → pipe+v4l2m2m.
+         */
         snprintf(cmd, sizeof(cmd),
-            "arecord -D %s -f S16_LE -r %d -c %d -t raw - 2>/dev/null | "
+            "("
             "ffmpeg -hide_banner -loglevel error "
             "-f v4l2 -framerate %d -video_size %dx%d -i %s "
-            "-f s16le -ar %d -ac %d -i pipe:0 "
+            "-f alsa -thread_queue_size 8192 -i %s "
+            "-map 0:v:0 -map 1:a:0 "
             "-c:v h264_rkmpp -b:v %dk -g %d "
-            "-c:a aac -b:a 128k "
-            "-r %d -f mpegts pipe:1",
+            "-c:a mp2 -b:a 192k -ar %d -ac %d "
+            "-r %d -f mpegts -"
+            ") 2>/dev/null || ("
+            /* arecord: -t raw == --file-type raw (required for stdout).  Do NOT use
+             * "-t <seconds>" here — that flag is file-type, not duration; wrong use
+             * yields an empty audio pipe and silent TS.  Stop audio by killing arecord. */
+            "arecord -D %s -f S16_LE -r %d -c %d -t raw -B 800000 -F 160000 - 2>/dev/null | "
+            "ffmpeg -hide_banner -loglevel error "
+            "-f v4l2 -framerate %d -video_size %dx%d -i %s "
+            "-f s16le -ar %d -ac %d -thread_queue_size 8192 -i pipe:0 "
+            "-map 0:v:0 -map 1:a:0 "
+            "-c:v h264_rkmpp -b:v %dk -g %d "
+            "-c:a mp2 -b:a 192k -ar %d -ac %d "
+            "-r %d -f mpegts -"
+            ") 2>/dev/null || ("
+            "ffmpeg -hide_banner -loglevel error "
+            "-f v4l2 -framerate %d -video_size %dx%d -i %s "
+            "-f alsa -thread_queue_size 8192 -i %s "
+            "-map 0:v:0 -map 1:a:0 "
+            "-c:v h264_v4l2m2m -b:v %dk -g %d "
+            "-c:a mp2 -b:a 192k -ar %d -ac %d "
+            "-r %d -f mpegts -"
+            ") 2>/dev/null || ("
+            /* arecord: -t raw == --file-type raw (required for stdout).  Do NOT use
+             * "-t <seconds>" here — that flag is file-type, not duration; wrong use
+             * yields an empty audio pipe and silent TS.  Stop audio by killing arecord. */
+            "arecord -D %s -f S16_LE -r %d -c %d -t raw -B 800000 -F 160000 - 2>/dev/null | "
+            "ffmpeg -hide_banner -loglevel error "
+            "-f v4l2 -framerate %d -video_size %dx%d -i %s "
+            "-f s16le -ar %d -ac %d -thread_queue_size 8192 -i pipe:0 "
+            "-map 0:v:0 -map 1:a:0 "
+            "-c:v h264_v4l2m2m -b:v %dk -g %d "
+            "-c:a mp2 -b:a 192k -ar %d -ac %d "
+            "-r %d -f mpegts -"
+            ")",
+            cfg->video_fps, cfg->video_width, cfg->video_height, cfg->video_device,
             cfg->audio_device,
+            br_k, gop, cfg->audio_sample_rate, cfg->audio_channels, cfg->video_fps,
+            cfg->audio_device, cfg->audio_sample_rate, cfg->audio_channels,
+            cfg->video_fps, cfg->video_width, cfg->video_height, cfg->video_device,
             cfg->audio_sample_rate, cfg->audio_channels,
-            cfg->video_fps, cfg->video_width, cfg->video_height,
-            cfg->video_device,
+            br_k, gop, cfg->audio_sample_rate, cfg->audio_channels, cfg->video_fps,
+            cfg->video_fps, cfg->video_width, cfg->video_height, cfg->video_device,
+            cfg->audio_device,
+            br_k, gop, cfg->audio_sample_rate, cfg->audio_channels, cfg->video_fps,
+            cfg->audio_device, cfg->audio_sample_rate, cfg->audio_channels,
+            cfg->video_fps, cfg->video_width, cfg->video_height, cfg->video_device,
             cfg->audio_sample_rate, cfg->audio_channels,
-            cfg->video_bitrate / 1000, gop,
-            cfg->video_fps);
+            br_k, gop, cfg->audio_sample_rate, cfg->audio_channels, cfg->video_fps);
 
         execl("/bin/sh", "sh", "-c", cmd, NULL);
 
@@ -127,11 +172,13 @@ void *ffmpeg_capture_thread(void *arg) {
             continue;
         }
 
-        uint8_t chunk[PARROT_HDR_SIZE + 4096];
+        /* 188 = MPEG-TS packet size; avoid splitting transport packets across frames. */
+        enum { PARROT_MEDIA_READ = 188 * 32 };
+        uint8_t chunk[PARROT_HDR_SIZE + PARROT_MEDIA_READ];
         ssize_t n;
 
         while (g_running && g_capture_enabled) {
-            n = read(rfd, chunk + PARROT_HDR_SIZE, 4096);
+            n = read(rfd, chunk + PARROT_HDR_SIZE, PARROT_MEDIA_READ);
             if (n <= 0) {
                 fprintf(stderr, "ffmpeg_capture: FFmpeg pipe closed (n=%zd)\n", n);
                 break;

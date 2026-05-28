@@ -1,0 +1,14 @@
+{
+  "ws_host": "192.168.1.101",
+  "ws_port": 8100,
+  "video_device": "/dev/video0",
+  "video_width": 1280,
+  "video_height": 720,
+  "video_fps": 25,
+  "video_bitrate": 2000,
+  "video_fmt": "nv12",
+  "audio_device": "plughw:1,0",
+  "audio_sample_rate": 48000,
+  "audio_channels": 1,
+  "audio_bits": 16
+}

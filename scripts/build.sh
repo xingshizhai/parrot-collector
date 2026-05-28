@@ -137,7 +137,7 @@ cmd_cross() {
 # ── target: rk3568 ────────────────────────────────────────────────────────────
 cmd_rk3568() {
     # First positional arg (if any, not starting with -) is user@host
-    local target="ido@192.168.1.131"
+    local target="ido@192.168.1.222"
     if [[ $# -gt 0 && "${1:0:1}" != "-" ]]; then
         target="$1"; shift
     fi
@@ -159,7 +159,9 @@ cmd_rk3568() {
            "$target" true 2>/dev/null; then
         SSH_E="ssh -o StrictHostKeyChecking=no"
     elif command -v sshpass &>/dev/null; then
-        SSH_E="sshpass -p 123456 ssh -o StrictHostKeyChecking=no -o PreferredAuthentications=password"
+        # 密码：环境变量 SSHPASS（未设置时默认 123456，与实验室 handoff 一致）
+        export SSHPASS="${SSHPASS:-123456}"
+        SSH_E="sshpass -e ssh -o StrictHostKeyChecking=no -o PreferredAuthentications=password"
     else
         err "Cannot SSH to $target. Add your SSH key or install sshpass."
     fi

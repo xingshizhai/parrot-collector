@@ -33,6 +33,9 @@ class CollectorState:
         self._audio_task: Optional[asyncio.Task] = None
         self._last_audio_time: float = 0.0
         self.preview_interval_s: float = _cfg.preview_interval_s
+        # Last merged start_session config; used when RK only sends capture_started
+        # after stop/start on the same WebSocket (no second start_session).
+        self.last_session_config: dict = {}
 
 
 state = CollectorState()
@@ -73,7 +76,6 @@ async def handle_ws(
     processor_url: str,
 ):
     import httpx
-    from services.collector.recorder import SessionRecorder
 
     await websocket.accept()
     state.connected = True
@@ -97,7 +99,8 @@ async def handle_ws(
                 break
 
             if "text" in msg:
-                await _handle_json(msg["text"], broadcaster, db_factory, processor_url)
+                await _handle_json(
+                    msg["text"], output_dir, broadcaster, db_factory, processor_url)
                 continue
 
             data = msg.get("bytes", b"")
@@ -227,7 +230,41 @@ def _update_session_on_close(db_factory, session_id: str, result: dict):
         logger.error("Failed to update session %s on close: %s", session_id, e)
 
 
-async def _handle_json(text: str, broadcaster, db_factory, processor_url: str):
+async def _open_recording_session(
+    output_dir: str, db_factory, broadcaster, config: dict,
+) -> None:
+    """Create SessionRecorder + DB row. Caller must ensure state.recorder is None."""
+    from shared.db import RecordingSession
+    from services.collector.recorder import SessionRecorder
+
+    if state.recorder is not None:
+        logger.warning("_open_recording_session skipped: recorder already active")
+        return
+    session_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    state.session_id = session_id
+    res = config.get("resolution", "1280x720")
+    af = config.get("audio_format", "32kHz/16bit/stereo")
+    state.recorder = SessionRecorder(
+        output_dir, session_id, resolution=res, audio_format=af)
+    with db_factory() as db_sess:
+        db_sess.add(RecordingSession(
+            session_id=session_id,
+            start_time=datetime.now(timezone.utc).isoformat(),
+            resolution=res,
+            audio_format=af,
+            process_status="pending"))
+        db_sess.commit()
+    await broadcaster.publish("session_start", {"session_id": session_id})
+    logger.info("Recording session started: %s", session_id)
+
+
+async def _handle_json(
+    text: str,
+    output_dir: str,
+    broadcaster,
+    db_factory,
+    processor_url: str,
+):
     try:
         msg = json.loads(text)
     except json.JSONDecodeError:
@@ -240,6 +277,17 @@ async def _handle_json(text: str, broadcaster, db_factory, processor_url: str):
     elif cmd == "capture_started":
         state.camera_open = True
         state.capturing = True
+        # RK sends start_session only once per TCP connection. After camera_closed
+        # the recorder is cleared; the next start_capture only yields this JSON
+        # ack — open a new session here so MEDIA frames are written again.
+        if state.recorder is None:
+            defaults = {
+                "resolution":   "1280x720",
+                "audio_format": "32kHz/16bit/stereo",
+            }
+            cfg = {**defaults, **state.last_session_config}
+            await _open_recording_session(
+                output_dir, db_factory, broadcaster, cfg)
     elif cmd == "capture_stopped":
         state.capturing = False
     elif cmd == "camera_closed":
@@ -252,8 +300,6 @@ async def _handle_json(text: str, broadcaster, db_factory, processor_url: str):
 
 
 async def _handle_control(payload: bytes, output_dir, db_factory, broadcaster, processor_url):
-    from shared.db import RecordingSession
-    from services.collector.recorder import SessionRecorder
     try:
         msg = json.loads(payload.decode())
     except Exception:
@@ -272,23 +318,15 @@ async def _handle_control(payload: bytes, output_dir, db_factory, broadcaster, p
             await _finalize_recording(db_factory, broadcaster, processor_url,
                                        stale_recorder, stale_session_id)
 
-        config = msg.get("config", {})
-        session_id = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        state.session_id = session_id
-        state.recorder = SessionRecorder(
-            output_dir, session_id,
-            resolution=config.get("resolution", "1280x720"),
-            audio_format=config.get("audio_format", "32kHz/16bit/stereo"))
-        with db_factory() as db_sess:
-            db_sess.add(RecordingSession(
-                session_id=session_id,
-                start_time=datetime.now(timezone.utc).isoformat(),
-                resolution=config.get("resolution", "1280x720"),
-                audio_format=config.get("audio_format", "32kHz/16bit/stereo"),
-                process_status="pending"))
-            db_sess.commit()
-        await broadcaster.publish("session_start", {"session_id": session_id})
-        logger.info("Recording session started: %s", session_id)
+        defaults = {
+            "resolution":   "1280x720",
+            "audio_format": "32kHz/16bit/stereo",
+        }
+        incoming = msg.get("config") or {}
+        merged = {**defaults, **state.last_session_config, **incoming}
+        state.last_session_config = merged
+        await _open_recording_session(
+            output_dir, db_factory, broadcaster, merged)
 
     elif cmd == "heartbeat":
         await broadcaster.publish("heartbeat", {"uptime_ms": msg.get("uptime_ms")})

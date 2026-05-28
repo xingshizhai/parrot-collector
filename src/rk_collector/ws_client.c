@@ -51,6 +51,8 @@ static char                g_heartbeat_buf[128];       /* heartbeat JSON payload
 static volatile size_t     g_heartbeat_len    = 0;
 static char                g_response_buf[512];        /* buffered JSON response to PC */
 static volatile size_t     g_response_len     = 0;
+/* Device capture config (points at main()'s collector_config_t for start_session) */
+static collector_config_t *g_device_config     = NULL;
 
 /* Pending config from PC command (applied by ws thread, read by capture threads) */
 typedef struct {
@@ -132,6 +134,7 @@ static void parse_ws_url(const char *url, char *host, int *port, char *path)
 
 /* Forward declaration */
 static void send_control_frame(struct lws *wsi, const char *json, size_t json_len);
+static void send_start_session(struct lws *wsi);
 
 /* ------------------------------------------------------------------ */
 /* libwebsockets callback                                             */
@@ -174,14 +177,10 @@ static int ws_callback(struct lws *wsi, enum lws_callback_reasons reason,
             break;
         }
 
-        /* Send start_session once per connection */
+        /* Send start_session once per connection (must match FFmpeg / arecord) */
         if (g_send_start_sess) {
             g_send_start_sess = 0;
-            const char *start_msg =
-                "{\"cmd\":\"start_session\",\"config\":{"
-                "\"resolution\":\"640x480\","
-                "\"audio_rate\":48000}}";
-            send_control_frame(wsi, start_msg, strlen(start_msg));
+            send_start_session(wsi);
             fprintf(stderr, "ws: sent start_session\n");
             break;
         }
@@ -261,6 +260,28 @@ static const struct lws_protocols protocols[] = {
 /* ------------------------------------------------------------------ */
 /* Internal helpers: send a PARROT-encoded control frame              */
 /* ------------------------------------------------------------------ */
+
+static void send_start_session(struct lws *wsi)
+{
+    char buf[384];
+    if (!g_device_config) {
+        const char *fallback =
+            "{\"cmd\":\"start_session\",\"config\":{"
+            "\"resolution\":\"1280x720\","
+            "\"audio_format\":\"32000Hz/16bit/stereo\"}}";
+        send_control_frame(wsi, fallback, strlen(fallback));
+        return;
+    }
+    collector_config_t *c = g_device_config;
+    const char *ch = (c->audio_channels == 2) ? "stereo" : "mono";
+    snprintf(buf, sizeof(buf),
+             "{\"cmd\":\"start_session\",\"config\":{"
+             "\"resolution\":\"%dx%d\","
+             "\"audio_format\":\"%dHz/%dbit/%s\"}}",
+             c->video_width, c->video_height,
+             c->audio_sample_rate, c->audio_bits, ch);
+    send_control_frame(wsi, buf, strlen(buf));
+}
 
 static void send_control_frame(struct lws *wsi, const char *json,
                                size_t json_len)
@@ -429,6 +450,7 @@ void *ws_send_thread(void *arg)
     ws_thread_ctx_t *ctx = (ws_thread_ctx_t *)arg;
     g_video_queue = ctx->video_queue;
     g_audio_queue = ctx->audio_queue;
+    g_device_config = ctx->config;
 
     char host[NI_MAXHOST] = {0};
     int  port = 8765;

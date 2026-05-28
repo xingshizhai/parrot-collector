@@ -175,11 +175,11 @@ def test_preview_decodable_by_ffprobe(recorder, tmp_path):
 
 def test_preview_before_enough_chunks(tmp_path):
     rec = SessionRecorder(str(tmp_path), "20260508_few")
-    # Write only 3 chunks — below the threshold of 5
+    # Write only 3 chunks — below extract_preview threshold (media_chunks < 10)
     for _ in range(3):
         rec.write_media(b"\x00" * 4096)
     jpeg = rec.extract_preview()
-    assert jpeg is None, "Should return None when fewer than 5 chunks written"
+    assert jpeg is None, "Should return None when fewer than 10 chunks written"
     rec.ts_path.unlink(missing_ok=True)
 
 
@@ -194,12 +194,14 @@ def test_preview_multiple_calls_succeed(recorder):
 
 
 def test_audio_level_returns_float(recorder):
+    pytest.importorskip("av", reason="PyAV required for extract_audio_level")
     level = recorder.extract_audio_level()
     assert level is not None, "extract_audio_level() should return a float"
     assert isinstance(level, float)
 
 
 def test_audio_level_in_plausible_range(recorder):
+    pytest.importorskip("av", reason="PyAV required for extract_audio_level")
     level = recorder.extract_audio_level()
     assert level is not None
     # Synthetic 440Hz sine at full scale: level around -3 dBFS.
@@ -208,6 +210,7 @@ def test_audio_level_in_plausible_range(recorder):
 
 
 def test_audio_level_not_silence(recorder):
+    pytest.importorskip("av", reason="PyAV required for extract_audio_level")
     level = recorder.extract_audio_level()
     assert level is not None
     # The synthetic stream has a real sine tone; it should not read as near-silence.

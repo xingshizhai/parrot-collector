@@ -2,7 +2,6 @@
 import asyncio
 import glob
 import os
-import subprocess
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,6 +12,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from shared.db import get_session_factory, RecordingSession
 from services.collector.events import broadcaster
+from services.collector.recorder import remux_ts_to_mp4
 from services.collector.ws_receiver import state, handle_ws, send_command
 
 from shared.app_config import config as _cfg
@@ -25,19 +25,13 @@ PROCESSOR_URL = _cfg.processor_url
 
 def _remux_orphaned_ts(output_dir: str) -> None:
     """启动时将上次异常退出遗留的 .ts 文件 remux 为 .mp4。"""
-    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
     for ts in Path(output_dir).rglob("*.ts"):
         mp4 = ts.with_suffix(".mp4")
         if mp4.exists():
             ts.unlink()  # mp4 already there — discard ts
             continue
         try:
-            r = subprocess.run(
-                [ffmpeg_bin, "-y", "-i", str(ts),
-                 "-c", "copy", "-movflags", "+faststart", str(mp4)],
-                capture_output=True, timeout=120,
-            )
-            if r.returncode == 0:
+            if remux_ts_to_mp4(ts, mp4, timeout=120):
                 ts.unlink()
             # on failure: leave ts intact so user can recover manually
         except Exception:

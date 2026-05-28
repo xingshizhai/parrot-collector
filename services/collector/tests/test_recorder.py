@@ -14,14 +14,14 @@ def test_recorder_creates_ts(tmp_path):
 
 
 def test_recorder_last_ts_chunk(tmp_path):
-    """write_media 将 TS 块加入预览缓冲区，最新块在队尾。"""
+    """write_media 将 TS 块加入电平分析环形缓冲，最新块在队尾。"""
     rec = SessionRecorder(str(tmp_path), "20260501_000001")
     chunk1 = b'\x47\x40\x00\x10' + b'\x00' * 100  # fake TS packet
     chunk2 = b'\x47\x40\x11\x10' + b'\x00' * 50
     rec.write_media(chunk1)
-    assert chunk1 in rec._preview_buf
+    assert chunk1 in rec._audio_buf
     rec.write_media(chunk2)
-    assert list(rec._preview_buf)[-1] == chunk2
+    assert list(rec._audio_buf)[-1] == chunk2
     rec.ts_file.close()
 
 
